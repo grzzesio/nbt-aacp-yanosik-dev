@@ -920,6 +920,153 @@ static inline int sli_analyze_yuv(const uint8_t* yp, int ystride, const uint8_t*
     return sli_analyze_yuv_aspect(yp, ystride, up, vp, uvstride, w, h, 256, out_alert);
 }
 
+/* Full-map European red-ring speed limit detector for CarPlay apps like Yanosik that draw the sign in either the top
+ * or bottom half of the map. Skips the left CarPlay dock column (0..9% width) and uses only the strict 16-angle
+ * red-ring + inner white-disc reader (never sli_read_pulse, so red highway shields or map pins low on the map cannot
+ * trigger false limits). */
+static inline int sli_analyze_yuv_fullmap(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp,
+                                          int uvstride, int w, int h, int x_aspect_q8)
+{
+    if (!yp || !up || !vp || w < 400 || h < 240)
+        return 0;
+    if (x_aspect_q8 <= 0)
+        x_aspect_q8 = 256;
+
+    const int max_rim = h > 540 ? 18 : 13;
+    const int max_diam = h > 540 ? 124 : 92;
+    const int max_ry_lim = max_diam / 2;
+    const int x_min = (w * 9) / 100 > 12 ? (w * 9) / 100 : 12, x_max = w - 12;
+    const int y_min = 16, y_max = h - 8;
+
+    int best_speed = 0, best_conf = 0;
+    int tried[32][4], ntried = 0;
+
+    for (int y = y_min; y < y_max; y += 2) {
+        for (int x = x_min; x < x_max; x += 3) {
+            const int yv = yp[y * ystride + x];
+            const int uv = up[(y >> 1) * uvstride + (x >> 1)];
+            const int vv = vp[(y >> 1) * uvstride + (x >> 1)];
+            if (!sli_is_red(yv, uv, vv))
+                continue;
+            if (y >= 6) {
+                const int ya = y - 5;
+                if (sli_is_red(yp[ya * ystride + x], up[(ya >> 1) * uvstride + (x >> 1)], vp[(ya >> 1) * uvstride + (x >> 1)]))
+                    continue;
+            }
+            int y_top = y;
+            while (y_top > 4 && sli_is_red(yp[(y_top - 1) * ystride + x],
+                                           up[((y_top - 1) >> 1) * uvstride + (x >> 1)],
+                                           vp[((y_top - 1) >> 1) * uvstride + (x >> 1)]))
+                --y_top;
+            int y_in = y_top;
+            while (y_in < h - 10 && y_in - y_top <= max_rim &&
+                   sli_is_red(yp[y_in * ystride + x], up[(y_in >> 1) * uvstride + (x >> 1)], vp[(y_in >> 1) * uvstride + (x >> 1)]))
+                ++y_in;
+            const int rim = y_in - y_top;
+            if (rim < 1 || rim >= max_rim)
+                continue;
+            if (y_in + 3 >= h || !sli_is_white(yp[(y_in + 2) * ystride + x],
+                                               up[((y_in + 2) >> 1) * uvstride + (x >> 1)],
+                                               vp[((y_in + 2) >> 1) * uvstride + (x >> 1)]))
+                continue;
+            int y_bot_in = -1;
+            for (int yy = y_in + 10; yy < h - 1 && yy - y_top <= max_diam; ++yy) {
+                if (sli_is_red(yp[yy * ystride + x], up[(yy >> 1) * uvstride + (x >> 1)], vp[(yy >> 1) * uvstride + (x >> 1)])) {
+                    y_bot_in = yy;
+                    break;
+                }
+            }
+            if (y_bot_in < 0)
+                continue;
+            int y_bot = y_bot_in;
+            while (y_bot + 1 < h && y_bot - y_bot_in <= max_rim &&
+                   sli_is_red(yp[(y_bot + 1) * ystride + x],
+                              up[((y_bot + 1) >> 1) * uvstride + (x >> 1)],
+                              vp[((y_bot + 1) >> 1) * uvstride + (x >> 1)]))
+                ++y_bot;
+            const int ry0 = (y_bot - y_top) / 2;
+            if (ry0 < 11 || ry0 > max_ry_lim)
+                continue;
+            const int cy0 = y_top + ry0;
+
+            int xl = x, xr = x;
+            const int max_rx = (ry0 * 256) / x_aspect_q8 + 14;
+            while (xl > 4 && x - xl <= max_rx &&
+                   !sli_is_red(yp[cy0 * ystride + xl], up[(cy0 >> 1) * uvstride + (xl >> 1)], vp[(cy0 >> 1) * uvstride + (xl >> 1)]))
+                --xl;
+            while (xr + 1 < w - 4 && xr - x <= max_rx &&
+                   !sli_is_red(yp[cy0 * ystride + xr], up[(cy0 >> 1) * uvstride + (xr >> 1)], vp[(cy0 >> 1) * uvstride + (xr >> 1)]))
+                ++xr;
+            if (!sli_is_red(yp[cy0 * ystride + xl], up[(cy0 >> 1) * uvstride + (xl >> 1)], vp[(cy0 >> 1) * uvstride + (xl >> 1)]) ||
+                !sli_is_red(yp[cy0 * ystride + xr], up[(cy0 >> 1) * uvstride + (xr >> 1)], vp[(cy0 >> 1) * uvstride + (xr >> 1)]))
+                continue;
+            const int xl_in = xl, xr_in = xr;
+            while (xl > 4 && x - xl <= max_rx + max_rim &&
+                   sli_is_red(yp[cy0 * ystride + (xl - 1)], up[(cy0 >> 1) * uvstride + ((xl - 1) >> 1)], vp[(cy0 >> 1) * uvstride + ((xl - 1) >> 1)]))
+                --xl;
+            while (xr + 1 < w - 4 && xr - x <= max_rx + max_rim &&
+                   sli_is_red(yp[cy0 * ystride + (xr + 1)], up[(cy0 >> 1) * uvstride + ((xr + 1) >> 1)], vp[(cy0 >> 1) * uvstride + ((xr + 1) >> 1)]))
+                ++xr;
+            const int cx = (xl + xr) / 2;
+            const int rx = (xr - xl) / 2;
+            const int irx = (xr_in - xl_in) / 2;
+
+            int yt2 = cy0, yb2 = cy0;
+            const int max_ry = (rx * x_aspect_q8) / 256 + 14;
+            while (yt2 > 4 && cy0 - yt2 <= max_ry &&
+                   !sli_is_red(yp[yt2 * ystride + cx], up[(yt2 >> 1) * uvstride + (cx >> 1)], vp[(yt2 >> 1) * uvstride + (cx >> 1)]))
+                --yt2;
+            while (yb2 + 1 < h - 4 && yb2 - cy0 <= max_ry &&
+                   !sli_is_red(yp[yb2 * ystride + cx], up[(yb2 >> 1) * uvstride + (cx >> 1)], vp[(yb2 >> 1) * uvstride + (cx >> 1)]))
+                ++yb2;
+            if (!sli_is_red(yp[yt2 * ystride + cx], up[(yt2 >> 1) * uvstride + (cx >> 1)], vp[(yt2 >> 1) * uvstride + (cx >> 1)]) ||
+                !sli_is_red(yp[yb2 * ystride + cx], up[(yb2 >> 1) * uvstride + (cx >> 1)], vp[(yb2 >> 1) * uvstride + (cx >> 1)]))
+                continue;
+            const int yt_in = yt2, yb_in = yb2;
+            while (yt2 > 4 && cy0 - yt2 <= max_ry + max_rim &&
+                   sli_is_red(yp[(yt2 - 1) * ystride + cx], up[((yt2 - 1) >> 1) * uvstride + (cx >> 1)], vp[((yt2 - 1) >> 1) * uvstride + (cx >> 1)]))
+                --yt2;
+            while (yb2 + 1 < h - 4 && yb2 - cy0 <= max_ry + max_rim &&
+                   sli_is_red(yp[(yb2 + 1) * ystride + cx], up[((yb2 + 1) >> 1) * uvstride + (cx >> 1)], vp[((yb2 + 1) >> 1) * uvstride + (cx >> 1)]))
+                ++yb2;
+            const int cy = (yt2 + yb2) / 2;
+            const int ry = (yb2 - yt2) / 2;
+            const int iry = (yb_in - yt_in) / 2;
+
+            const int exp_rx = (ry * 256) / x_aspect_q8;
+            if (rx < 9 || ry < 11 || ry > max_ry_lim || irx < 7 || iry < 7 || abs(rx - exp_rx) > (exp_rx * 25) / 100 + 3)
+                continue;
+
+            int dup = 0;
+            for (int k = 0; k < ntried; ++k) {
+                if (abs(cx - tried[k][0]) <= 3 && abs(cy - tried[k][1]) <= 3 &&
+                    abs(rx - tried[k][2]) <= 2 && abs(ry - tried[k][3]) <= 2) {
+                    dup = 1;
+                    break;
+                }
+            }
+            if (dup)
+                continue;
+            if (ntried < 32) {
+                tried[ntried][0] = cx;
+                tried[ntried][1] = cy;
+                tried[ntried][2] = rx;
+                tried[ntried][3] = ry;
+                ++ntried;
+            }
+
+            int conf = 0;
+            const int sp = sli_read_circle(yp, ystride, up, vp, uvstride, w, h, cx, cy, rx, ry, irx, iry,
+                                           x_aspect_q8, &conf);
+            if (sp > 0 && conf > best_conf) {
+                best_speed = sp;
+                best_conf = conf;
+            }
+        }
+    }
+    return best_speed;
+}
+
 static void sli_write_state(int limit, int alert)
 {
     if (limit <= 0 && alert <= 0) {

@@ -397,6 +397,39 @@ static void test_pulse(void)
     check("pulse: a disc top right read (the map)", run_pulse(1100, 90, 40, "50", 17, 34, 3, 0) == 50);
 }
 
+static int run_sign_fullmap(int w, int h, int cx, int cy, int rx, int ry, int ring_w,
+                            const uint8_t bg[3], const uint8_t ring_rgb[3], int font, const char* text,
+                            int dw, int dh, int gap)
+{
+    uint8_t* rgb = (uint8_t*)malloc((size_t)w * (size_t)h * 3);
+    struct yuv_frame f = frame_alloc(w, h);
+    draw_sign(rgb, w, h, cx, cy, rx, ry, ring_w, 0, bg, ring_rgb, font, text, dw, dh, gap);
+    rgb_to_yuv420(rgb, &f);
+    const int sp = sli_analyze_yuv_fullmap(f.y, f.w, f.u, f.v, f.w / 2, f.w, f.h, 256);
+    frame_free(&f);
+    free(rgb);
+    return sp;
+}
+
+static void test_fullmap_yanosik(void)
+{
+    static const uint8_t kDayBg[3] = { 235, 236, 230 };
+    static const uint8_t kNightBg[3] = { 24, 30, 42 };
+    static const uint8_t kRed[3] = { 225, 30, 35 };
+
+    /* Bottom-left and bottom-right of CarPlay map on 1280x480 (outside top-50% Waze region) */
+    check("fullmap 1280x480 bottom-left 70",
+          run_sign_fullmap(1280, 480, 210, 410, 24, 24, 5, kDayBg, kRed, 2, "70", 9, 19, 2) == 70);
+    check("fullmap 1280x480 bottom-right night 120",
+          run_sign_fullmap(1280, 480, 1185, 410, 26, 26, 5, kNightBg, kRed, 2, "120", 7, 17, 2) == 120);
+    /* 1920x720 bottom-left 50 */
+    check("fullmap 1920x720 bottom-left 50",
+          run_sign_fullmap(1920, 720, 310, 615, 34, 34, 7, kDayBg, kRed, 2, "50", 12, 26, 3) == 50);
+    /* Inside left CarPlay dock (x < 9% of width): must be ignored */
+    check("fullmap ignores left CarPlay dock",
+          run_sign_fullmap(1280, 480, 55, 410, 24, 24, 5, kNightBg, kRed, 2, "50", 9, 19, 2) == 0);
+}
+
 int main(void)
 {
     test_waze_condensed();
@@ -406,6 +439,7 @@ int main(void)
     test_pulse();
     test_pulse_alert();
     test_report_card();
+    test_fullmap_yanosik();
     printf("%d checks, %d failed\n", g_n, g_bad);
     return g_bad != 0;
 }

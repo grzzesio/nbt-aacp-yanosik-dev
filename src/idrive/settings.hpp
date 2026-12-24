@@ -71,14 +71,14 @@ static inline void slotVersion(char slot,char* out,size_t size) {
 enum Flag { kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFlagSw, kFlag30, kFlagFps, kFlagNoVolume,
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
             kFlagNavPhone, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
-            kFlagResumeBack, kFlagPromptsMute, kFlagNavOff, kFlagSpeed, kFlag500mA, kFlagMini, kFlagCarGps,
+            kFlagResumeBack, kFlagPromptsMute, kFlagNavOff, kFlagSpeed, kFlagYanosik, kFlag500mA, kFlagMini, kFlagCarGps,
             kFlagWebServer, kFlagPushHome, kFlagPanelPage2, kFlagTouchpad, kFlagSshServer, kFlags };
 const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.novolume","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
                                      "tel-to-carplay","favourites-first","nav-to-phone","resume-off",
                                      "voice-off","media-to-phone","session-logs","resume-back",
-                                     "prompts-mute","cluster-nav-off","decoder.speedlimit","carplay.500ma",
+                                     "prompts-mute","cluster-nav-off","decoder.speedlimit","decoder.yanosik","carplay.500ma",
                                      "mini-screen","car-gps-on","web-server","push-long-home",
                                      "decoder.panelpage2","touchpad","ssh-server"};
 // the files "Reset values" removes besides kFlagFile: settings of older versions that nothing reads any more. Since
@@ -123,7 +123,7 @@ const Box kBoxes[]={{712,793,kFlagBackOff,false},{721,796,kFlagSw,true},{722,797
                     {1115,1116,kFlagPromptsMute,true},{1131,1132,kFlagNavOff,false},
                     {2601,2602,kFlag500mA,true},{3001,3002,kFlagCarGps,true},
                     {3301,3302,kFlagWebServer,true},{3304,3305,kFlagSshServer,true},{4404,4405,kFlagSpeed,true},
-                    {4407,4408,kFlagAltOverlay,true}};
+                    {4411,4412,kFlagYanosik,true},{4407,4408,kFlagAltOverlay,true}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // "Forward buttons" (page 50): a list, each row a tick of its own (its flag there: ticked), its name and what it does
 struct Forward { Flag flag; const char* title; const char* about; };
@@ -137,7 +137,7 @@ const unsigned kForwardList=4170, kForwardListModel=4171, kForwardListAction=417
 // telephone is always kept (the CarPlay-only call mode only), "Show speed limit" while the directions are off, Dead
 // reckoning without the car's GPS
 struct Greyed { unsigned checkbox; Flag flag; bool set; };
-const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{3100,kFlagCarGps,false}};
+const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{4410,kFlagNavOff,true},{3100,kFlagCarGps,false}};
 const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 // The rows with a value (owner 2026-12-21): a row shows its name and, in a box at the right, what is chosen ("Layout
 // [Full screen]"); its push opens a page with a list of the options, each a row of two lines (its name, and under it

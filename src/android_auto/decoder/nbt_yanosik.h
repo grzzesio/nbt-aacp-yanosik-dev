@@ -252,6 +252,114 @@ static int yan_detail_is_section_control(const char* detail)
     return 0;
 }
 
+static int yan_is_valid_speed_limit(int v)
+{
+    static const int kValid[] = {5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140};
+    for (size_t i = 0; i < sizeof(kValid) / sizeof(kValid[0]); ++i)
+        if (kValid[i] == v) return 1;
+    return 0;
+}
+
+/* Parse a 1..3 char speed token (allowing trailing 'O'/'o' as '0' after a leading digit, e.g. "7O" -> 70). */
+static int yan_parse_speed_tok(const char* s, int len)
+{
+    if (len < 1 || len > 3) return 0;
+    int val = 0, has_digit = 0;
+    for (int i = 0; i < len; ++i) {
+        const char c = s[i];
+        if (c >= '0' && c <= '9') {
+            val = val * 10 + (c - '0');
+            has_digit = 1;
+        } else if ((c == 'O' || c == 'o') && i > 0 && has_digit) {
+            val = val * 10;
+        } else {
+            return 0;
+        }
+    }
+    return (has_digit && yan_is_valid_speed_limit(val)) ? val : 0;
+}
+
+/* Extract enforced speed limit (km/h) from a section-control detail row such as
+ * "Ograniczenie: 120 km/h Długość: 3,2 km" (including OCR forms like
+ * "0graniczenieI 120 kmfhDIugodI 3,,,"). Returns 0 when absent or ambiguous. */
+static int yan_detail_read_speed_limit(const char* detail)
+{
+    if (!detail || !detail[0]) return 0;
+    const int n = (int)strlen(detail);
+
+    /* Pass 1: integer immediately followed by km/h (or OCR slips kmfh, kmlh, kmIh, km1h, kmh). */
+    for (int i = 0; i < n; ++i) {
+        if (!(detail[i] >= '1' && detail[i] <= '9')) continue;
+        if (i > 0 && (yan_is_ascii_letter((unsigned char)detail[i - 1]) ||
+                      yan_is_digit((unsigned char)detail[i - 1]) ||
+                      detail[i - 1] == ',' || detail[i - 1] == '.'))
+            continue;
+        int tl = 0;
+        while (i + tl < n && tl < 4 &&
+               (yan_is_digit((unsigned char)detail[i + tl]) ||
+                detail[i + tl] == 'O' || detail[i + tl] == 'o'))
+            ++tl;
+        if (i + tl < n && (detail[i + tl] == ',' || detail[i + tl] == '.' ||
+                           yan_is_ascii_letter((unsigned char)detail[i + tl]))) {
+            /* Glued unit like "120km/h" is allowed if next chars are k/K */
+            if (!(detail[i + tl] == 'k' || detail[i + tl] == 'K')) continue;
+        }
+        const int sp = yan_parse_speed_tok(detail + i, tl);
+        if (!sp) continue;
+        int k = i + tl;
+        while (k < n && (detail[k] == ' ' || detail[k] == '\t')) ++k;
+        if (k + 2 < n && (detail[k] == 'k' || detail[k] == 'K') &&
+            (detail[k + 1] == 'm' || detail[k + 1] == 'M' || detail[k + 1] == 'n' || detail[k + 1] == 'N')) {
+            const char s2 = detail[k + 2];
+            if (s2 == '/' || s2 == 'f' || s2 == 'l' || s2 == 'I' || s2 == '1' || s2 == 'h' || s2 == 'H')
+                return sp;
+        }
+    }
+
+    /* Pass 2: after "ograniczenie" (with leading '0' folded to 'o') and strictly before "dlugosc". */
+    char norm[YAN_MAX_TEXT_LEN + 1];
+    const int nt = (int)yan_normalize_title(detail, norm, sizeof(norm));
+    if (nt < 10) return 0;
+    if (norm[0] == '0' && norm[1] == 'g') norm[0] = 'o';
+    for (int i = 1; i + 1 < nt; ++i)
+        if (norm[i - 1] == ' ' && norm[i] == '0' && norm[i + 1] == 'g') norm[i] = 'o';
+
+    int ogr_end = -1;
+    for (int i = 0; i + 10 <= nt; ++i) {
+        const int wlen = (nt - i < 12) ? (nt - i) : 12;
+        if (yan_edit_distance("ograniczenie", 12, norm + i, wlen, 2) <= 2) {
+            ogr_end = i + wlen;
+            break;
+        }
+    }
+    if (ogr_end < 0) return 0;
+
+    int dlu_pos = nt;
+    for (int i = ogr_end; i + 6 <= nt; ++i) {
+        const int wlen = (nt - i < 7) ? (nt - i) : 7;
+        if (yan_edit_distance("dlugosc", 7, norm + i, wlen, 2) <= 2) {
+            dlu_pos = i;
+            break;
+        }
+    }
+
+    for (int i = ogr_end; i < dlu_pos; ++i) {
+        if (!(norm[i] >= '1' && norm[i] <= '9')) continue;
+        if (i > 0 && (yan_is_ascii_letter((unsigned char)norm[i - 1]) ||
+                      yan_is_digit((unsigned char)norm[i - 1]) ||
+                      norm[i - 1] == ',' || norm[i - 1] == '.'))
+            continue;
+        int tl = 0;
+        while (i + tl < dlu_pos && tl < 4 &&
+               (yan_is_digit((unsigned char)norm[i + tl]) || norm[i + tl] == 'o'))
+            ++tl;
+        if (i + tl < nt && (norm[i + tl] == ',' || norm[i + tl] == '.')) continue;
+        const int sp = yan_parse_speed_tok(norm + i, tl);
+        if (sp > 0) return sp;
+    }
+    return 0;
+}
+
 static int yan_classify_icon_color(int r, int g, int b)
 {
     r = yan_clamp_int(r, 0, 255);
@@ -506,6 +614,7 @@ struct yan_popup_reading {
     char title_raw[YAN_MAX_TEXT_LEN + 1];
     char detail_raw[YAN_MAX_TEXT_LEN + 1];
     int dist_m;
+    int limit_kmh; /* enforced speed limit read from section-control detail row, 0 when none */
     int icon_color;
     float score;
 };
@@ -1119,6 +1228,8 @@ static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up
         if (!cat[0]) cat = yan_category_from_color(out->icon_color);
         if (!cat[0]) cat = "other";
         snprintf(out->category, sizeof(out->category), "%s", cat);
+        if (detail_ok && strcmp(cat, "section_control") == 0)
+            out->limit_kmh = yan_detail_read_speed_limit(detail_buf);
         return;
     }
 
@@ -1141,6 +1252,8 @@ static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up
     if (!cat[0]) cat = yan_category_from_color(out->icon_color);
     if (!cat[0]) cat = "other";
     snprintf(out->category, sizeof(out->category), "%s", cat);
+    if (detail_ok && strcmp(cat, "section_control") == 0)
+        out->limit_kmh = yan_detail_read_speed_limit(detail_buf);
 }
 
 /* ---- 2-frame debounce + Vehicle-speed dead-reckoning tracker ------------------------ */
@@ -1168,12 +1281,14 @@ struct yan_state {
     /* 2-frame debounce state (YanosikReader) */
     char pending_cat[32];
     int pending_dist_m;
+    int pending_limit_kmh;
     int agree;
     long long absent_since_ms;
 
     /* Published popup after debounce */
     char pub_cat[32];
     int pub_dist_m;
+    int pub_limit_kmh;
     int pub_color;
     int popup_visible;
     int carplay_visible;
@@ -1182,6 +1297,7 @@ struct yan_state {
     int active;
     char active_cat[32];
     int active_color;
+    int active_limit_kmh;
     int initial_dist_m;
     double rem_m;
     long long last_step_ms;
@@ -1205,11 +1321,14 @@ static void yan_tracker_step_internal(struct yan_state* st, int carplay_session,
 {
     if (!carplay_session) {
         st->active = 0;
+        st->active_limit_kmh = 0;
         st->has_completed = 0;
         st->pub_cat[0] = '\0';
         st->pub_dist_m = -1;
+        st->pub_limit_kmh = 0;
         st->pending_cat[0] = '\0';
         st->pending_dist_m = -1;
+        st->pending_limit_kmh = 0;
         st->agree = 0;
         st->absent_since_ms = -1;
         return;
@@ -1231,11 +1350,14 @@ static void yan_tracker_step_internal(struct yan_state* st, int carplay_session,
         st->active = 1;
         snprintf(st->active_cat, sizeof(st->active_cat), "%s", st->pub_cat);
         st->active_color = st->pub_color;
+        st->active_limit_kmh = st->pub_limit_kmh;
         st->initial_dist_m = st->pub_dist_m;
         st->rem_m = (double)st->pub_dist_m;
         st->last_step_ms = now_ms;
         st->saw_gone = 0;
     } else if (st->active) {
+        if (is_active_same_static && st->pub_limit_kmh > 0 && st->active_limit_kmh <= 0)
+            st->active_limit_kmh = st->pub_limit_kmh;
         if (!published) st->saw_gone = 1;
         double dt = (double)(now_ms - st->last_step_ms) / 1000.0;
         if (dt < 0.0) dt = 0.0;
@@ -1249,6 +1371,7 @@ static void yan_tracker_step_internal(struct yan_state* st, int carplay_session,
                 st->completed_dist_m = st->initial_dist_m;
             }
             st->active = 0;
+            st->active_limit_kmh = 0;
         }
     }
 }
@@ -1270,15 +1393,18 @@ static void yan_state_feed(struct yan_state* st, const struct yan_popup_reading*
         st->absent_since_ms = -1;
         st->pending_cat[0] = '\0';
         st->pending_dist_m = -1;
+        st->pending_limit_kmh = 0;
         st->agree = 0;
     } else if (!popup) {
         st->pending_cat[0] = '\0';
         st->pending_dist_m = -1;
+        st->pending_limit_kmh = 0;
         st->agree = 0;
         if (st->absent_since_ms < 0) st->absent_since_ms = now_ms;
         if (now_ms - st->absent_since_ms >= YAN_WITHDRAW_MS) {
             st->pub_cat[0] = '\0';
             st->pub_dist_m = -1;
+            st->pub_limit_kmh = 0;
         }
     } else {
         st->absent_since_ms = -1;
@@ -1287,17 +1413,21 @@ static void yan_state_feed(struct yan_state* st, const struct yan_popup_reading*
             const int consistent = (strcmp(r->category, st->pending_cat) == 0 &&
                                     st->pending_dist_m > 0 &&
                                     abs(r->dist_m - st->pending_dist_m) <= tol);
+            const int prev_lim = consistent ? st->pending_limit_kmh : 0;
             st->agree = consistent ? (st->agree + 1) : 1;
             snprintf(st->pending_cat, sizeof(st->pending_cat), "%s", r->category);
             st->pending_dist_m = r->dist_m;
+            st->pending_limit_kmh = r->limit_kmh > 0 ? r->limit_kmh : prev_lim;
             if (st->agree >= 2) {
                 snprintf(st->pub_cat, sizeof(st->pub_cat), "%s", r->category);
                 st->pub_dist_m = r->dist_m;
+                st->pub_limit_kmh = st->pending_limit_kmh;
                 st->pub_color = r->icon_color ? r->icon_color : yan_color_of_category(r->category);
             }
         } else {
             st->pending_cat[0] = '\0';
             st->pending_dist_m = -1;
+            st->pending_limit_kmh = 0;
             st->agree = 0;
         }
     }
@@ -1323,10 +1453,11 @@ static inline void yan_write_state(const struct yan_state* st)
         unlink(YAN_OUT_FILE);
         return;
     }
-    char buf[256];
+    char buf[288];
     const int n = snprintf(buf, sizeof(buf),
-                           "active=1\ncategory=%s\nlabel=%s\ndist_m=%d\ncolor=%d\n",
-                           st->active_cat, yan_label_pl(st->active_cat), dist_m, st->active_color);
+                           "active=1\ncategory=%s\nlabel=%s\ndist_m=%d\ncolor=%d\nlimit=%d\n",
+                           st->active_cat, yan_label_pl(st->active_cat), dist_m,
+                           st->active_color, st->active_limit_kmh);
     if (n <= 0 || n >= (int)sizeof(buf)) return;
     const int fd = open(YAN_TMP_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;

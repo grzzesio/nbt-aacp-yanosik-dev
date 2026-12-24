@@ -45,6 +45,21 @@ static void test_text_and_catalog(void)
     check(yan_detail_is_section_control("Dtugosc: 4 km") == 1, "section_control detail 1-edit slip");
     check(yan_detail_is_section_control("300 m") == 0, "section_control detail negative");
 
+    check(yan_detail_read_speed_limit("Ograniczenie: 120 km/h D\xC5\x82" "ugo\xC5\x9B\xC4\x87" ": 3,2 km") == 120,
+          "section_control limit 120 UTF-8");
+    check(yan_detail_read_speed_limit("0graniczenieI 120 kmfhDIugodI 3,,,") == 120,
+          "section_control limit 120 OCR 720p");
+    check(yan_detail_read_speed_limit("Ograniczeniel 120 kmfhDlugodl 3,,,") == 120,
+          "section_control limit 120 OCR 480p");
+    check(yan_detail_read_speed_limit("Ograniczeniel 7O kmfh Dlugodl 3,2 km") == 70,
+          "section_control limit 7O -> 70 OCR");
+    check(yan_detail_read_speed_limit("Ograniczenie: 90 km Dlugosc: 50 km") == 90,
+          "section_control limit 90 before dlugosc 50");
+    check(yan_detail_read_speed_limit("Dlugosc: 50 km") == 0,
+          "section_control length 50 km alone must not become speed limit");
+    check(yan_detail_read_speed_limit("300 m") == 0,
+          "standard distance row has no speed limit");
+
     check(strcmp(yan_label_pl("section_control"), "Pomiar odcinkowy") == 0, "label PL section_control");
     check(strcmp(yan_label_pl("unknown_xyz"), "Ostrze\xC5\xBC" "enie") == 0, "label PL fallback other");
 }
@@ -147,11 +162,13 @@ static void test_debounce_and_dead_reckoning(void)
     /* CarPlay disconnect clears immediately */
     yan_state_reset(&st);
     r.dist_m = 650;
+    r.limit_kmh = 120;
     yan_state_feed(&st, &r, 1, 1, 72.0, 1000);
+    r.limit_kmh = 0; /* even if frame 2 missed the limit text, frame 1's limit is preserved */
     yan_state_feed(&st, &r, 1, 1, 72.0, 1500);
-    check(st.active == 1, "active before disconnect");
+    check(st.active == 1 && st.active_limit_kmh == 120, "active with preserved section limit 120");
     yan_state_tick(&st, 0, 72.0, 2000);
-    check(st.active == 0, "disconnect clears alert immediately");
+    check(st.active == 0 && st.active_limit_kmh == 0, "disconnect clears alert and limit immediately");
 }
 
 static int run_yuv_probe(const char* path, int w, int h)
@@ -178,8 +195,8 @@ static int run_yuv_probe(const char* path, int w, int h)
     const int cp = yan_carplay_visible_yuv(yp, w, up, vp, w / 2, w, h);
     struct yan_popup_reading r;
     yan_read_popup_yuv(yp, w, up, vp, w / 2, w, h, &r);
-    printf("cp=%d valid=%d night=%d layout=%d color=%d cat=%s dist=%d title=\"%s\" detail=\"%s\"\n",
-           cp, r.valid, r.night, r.layout, r.icon_color, r.category, r.dist_m, r.title_raw, r.detail_raw);
+    printf("cp=%d valid=%d night=%d layout=%d color=%d cat=%s dist=%d limit=%d title=\"%s\" detail=\"%s\"\n",
+           cp, r.valid, r.night, r.layout, r.icon_color, r.category, r.dist_m, r.limit_kmh, r.title_raw, r.detail_raw);
     free(buf);
     return 0;
 }

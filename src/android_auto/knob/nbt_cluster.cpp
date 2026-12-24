@@ -1019,14 +1019,14 @@ void readSpeed(Nav& n) {
     fclose(f);
     if (n.speedLimit < 5 || n.speedLimit > 160) n.speedLimit = 0;
 }
-struct YanosikAlert { int active, color; long long dist_m; long mtime; std::string label; };
+struct YanosikAlert { int active, color, limit; long long dist_m; long mtime; std::string label; };
 bool readYanosik(YanosikAlert& y) {
     if (access(kYanosikFlag, F_OK) != 0) return false;
     struct stat st;
     if (stat(kYanosikFile, &st) != 0 || time(0) - (long)st.st_mtime > 12) return false;
     FILE* f = fopen(kYanosikFile, "r");
     if (!f) return false;
-    y = YanosikAlert(); y.active = 0; y.color = 0; y.dist_m = -1; y.mtime = (long)st.st_mtime;
+    y = YanosikAlert(); y.active = 0; y.color = 0; y.limit = 0; y.dist_m = -1; y.mtime = (long)st.st_mtime;
     char line[128];
     while (fgets(line, sizeof(line), f)) {
         size_t l = strlen(line);
@@ -1035,8 +1035,10 @@ bool readYanosik(YanosikAlert& y) {
         else if (!strncmp(line, "label=", 6)) y.label = line + 6;
         else if (!strncmp(line, "dist_m=", 7)) y.dist_m = atoll(line + 7);
         else if (!strncmp(line, "color=", 6)) y.color = atoi(line + 6);
+        else if (!strncmp(line, "limit=", 6)) y.limit = atoi(line + 6);
     }
     fclose(f);
+    if (y.limit < 5 || y.limit > 160) y.limit = 0;
     return y.active > 0 && y.dist_m > 0 && !y.label.empty();
 }
 // where they show: decoder.speedlimit's word, cluster or hud; empty (the old checkbox) or anything else is both. Read
@@ -2121,11 +2123,14 @@ int main(int argc, char** argv) {
             n.lanes = "1o,1o,3h,3h"; n.speedLimit = 50;
         } else haveNav = readNav(n);
         bool yanosikAlert = false;
+        int yanosikPopupLimit = 0;
+        const bool yanosikEnabled = !demo && !liveDemo && access(kYanosikFlag, F_OK) == 0;
         if (!demo && !liveDemo) {
+            const bool navActive = haveNav && time(0) - n.mtime < 15 && (n.status == 1 || n.status == 3);
             YanosikAlert y;
             if (readYanosik(y)) {
                 yanosikAlert = true;
-                const bool navActive = haveNav && time(0) - n.mtime < 15 && (n.status == 1 || n.status == 3);
+                yanosikPopupLimit = y.limit;
                 const bool navNear = navActive && n.dist >= 0 && n.dist <= kYanosikNavYieldM;
                 if (!navActive || !navNear) {
                     /* Variant B: no active nav or next turn > 500 m -> full Yanosik alert */
@@ -2142,10 +2147,25 @@ int main(int argc, char** argv) {
                         snprintf(d, sizeof(d), "%lld", y.dist_m);
                     }
                     n.distText = d;
+                    n.speedLimit = y.limit;
                     n.alert = true;
                 } else {
-                    /* Variant B: near nav turn (<= 500 m) -> keep turn arrow, show Yanosik alert badge */
+                    /* Variant B: near nav turn (<= 500 m) -> keep turn arrow, show Yanosik alert badge (+ section limit) */
+                    if (y.limit > 0) n.speedLimit = y.limit;
                     n.alert = true;
+                }
+            } else if (!navActive && yanosikEnabled && speedWhere() != kSpeedOff) {
+                /* Standalone Yanosik driving without a route: show the live map speed limit sign alone */
+                struct stat sst;
+                if (stat(kSpeedFile, &sst) == 0 && time(0) - (long)sst.st_mtime <= 12) {
+                    Nav sp = Nav();
+                    readSpeed(sp);
+                    if (sp.speedLimit > 0) {
+                        n = Nav(); haveNav = true; n.mtime = (long)sst.st_mtime;
+                        n.status = 1; n.type = -1; n.type2 = -1; n.dist = -1;
+                        n.hasAngle = false; n.angle = 0;
+                        n.speedLimit = sp.speedLimit;
+                    }
                 }
             }
         }
@@ -2288,8 +2308,10 @@ int main(int argc, char** argv) {
             if (!g_6wa && isRoundabout(big) && !n.hasAngle && !noWay) { n.hasAngle = true; n.angle = 90 * n.exitNo; }
             const long long ang = n.hasAngle ? n.angle : -999;
             const int where = speedWhere();
+            const int limitWhere = yanosikPopupLimit > 0 ? (where ? where : kSpeedBoth) : where;
             const int alertWhere = yanosikAlert ? kSpeedBoth : where;
-            if (where && n.status == 1 && n.screen && !demo && !liveDemo) readSpeed(n);   // only while the Waze reader guides
+            if (where && n.status == 1 && (n.screen || yanosikEnabled) && !demo && !liveDemo) readSpeed(n);
+            if (yanosikPopupLimit > 0) n.speedLimit = yanosikPopupLimit;
             if (yanosikAlert) n.alert = true;
             // with BMW's shapes, BMW's view of the manoeuvre (gv_shapes.hpp): its phase by the distance, the view by it
             int btype; unsigned bout;
@@ -2311,13 +2333,17 @@ int main(int argc, char** argv) {
             }
             if (g_6wa) {
                 const std::string& laneText = n.lanes;
-                const int limit = where ? n.speedLimit : 0;   // the demo's 50 too, with the flag
+                const int limit = limitWhere ? n.speedLimit : 0;   // the demo's 50 too, with the flag
                 const bool alert = n.alert;
                 // the badges where the word puts them: with hud-6wa-05 and on the colour HUD these buffers are a HUD's
-                const bool here = ((where | alertWhere) & (g_hud05 || colourHud ? kSpeedHud : kSpeedCluster)) != 0;
+                const int badgeTarget = g_hud05 || colourHud ? kSpeedHud : kSpeedCluster;
+                const bool hereLimit = (limitWhere & badgeTarget) != 0;
+                const bool hereAlert = (alertWhere & badgeTarget) != 0;
+                const bool here = hereLimit || hereAlert;
+                const int whereSig = limitWhere | (alertWhere << 4);
                 const bool changed = big != drawn || ang != drawnAngle || n.exits != drawnExits || exitNumber != drawnExit || laneText != drawnLanes ||
                                      n.exitNo != drawnExitNo ||
-                                     limit != drawnLimit || alert != drawnAlert || where != drawnWhere || kind != drawnKind ||
+                                     limit != drawnLimit || alert != drawnAlert || whereSig != drawnWhere || kind != drawnKind ||
                                      g_tune.version != drawnTune;
                 if (changed) {
                     g_tuneXf = g_wide6wa;   // cluster-6wa-tune moves and scales what goes into the wide area (polyline)
@@ -2415,8 +2441,8 @@ int main(int argc, char** argv) {
                                        at.centred ? "in the ring" : "beside the symbol");
                             }
                             g_xf = false;   // the badges' places are the HUD's own with hud-6wa-05 (kOnMirror)
-                            badges(g_hud05 ? kOnMirror : colourHud ? kOnColourHud : kOn6waWide, !lanes.empty(), here ? limit : 0,
-                                   here && alert);
+                            badges(g_hud05 ? kOnMirror : colourHud ? kOnColourHud : kOn6waWide, !lanes.empty(),
+                                   hereLimit ? limit : 0, hereAlert && alert);
                             g_inst = kDraw;
                         }
                         g_xf = false;
@@ -2430,7 +2456,7 @@ int main(int argc, char** argv) {
                     drawnTune = g_tune.version;
                     drawn = big; drawnAngle = ang; drawnExits = n.exits; drawnExit = exitNumber; drawnLanes = laneText; drawnLimit = limit; drawnAlert = alert;
                     drawnExitNo = n.exitNo;
-                    drawnWhere = where; drawnKind = kind;
+                    drawnWhere = whereSig; drawnKind = kind;
                 }
                 std::string dist = d.number;
                 if (dist.size() > 4) dist = dist.substr(0, 4);
@@ -2466,7 +2492,7 @@ int main(int argc, char** argv) {
                 // HUD's plane also when its speed sign or alert changes (decoder.speedlimit's word both / hud): drawn
                 // after the arrow, as the plane is only cleared as a whole
                 const bool arrow = big != drawn || ang != drawnAngle || n.exits != drawnExits || exitNumber != drawnExit || kind != drawnKind;
-                const int hl = where & kSpeedHud ? n.speedLimit : 0; const bool ha = (alertWhere & kSpeedHud) && n.alert;
+                const int hl = limitWhere & kSpeedHud ? n.speedLimit : 0; const bool ha = (alertWhere & kSpeedHud) && n.alert;
                 if (arrow || (g_hudDev && !g_hudBitmaps && (hl != hudLimit || ha != hudAlert))) {
                     if (arrow) {
                         printf("%9.3f [cluster] big arrow: type %d (%lld m), next: type %d '%s'\n", nowMs() / 1000.0, big, n.dist,
@@ -2531,7 +2557,7 @@ int main(int argc, char** argv) {
                 if (sh.empty()) sh = roadShield(n.road2);
                 // speed limit and alert, drawn into the same picture: the demo's limit, or with decoder.speedlimit the
                 // phone map's (readSpeed) when its word puts them in the cluster
-                const bool cl = !where || (where & kSpeedCluster);   // without the flag only the demo has a limit
+                const bool cl = !limitWhere || (limitWhere & kSpeedCluster);   // without the flag only the demo has a limit
                 const bool clAlert = !alertWhere || (alertWhere & kSpeedCluster);
                 const int limit = cl ? n.speedLimit : 0; const bool alert = clAlert && n.alert;
                 {   // with bitmaps (hud.on) the HUD gets its own picture, at its own size (below)

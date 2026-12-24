@@ -2896,9 +2896,11 @@ static void* sn_thread(void* arg)
             continue;
         }
         const long long t0 = now_us();
-        /* the sign only while Waze guides (its AltScreen card in nav.state): not for Apple or Google Maps, and not
-         * without a route; Yanosik runs whenever decoder.yanosik is enabled on CarPlay */
-        const int other = 0, need_sli = sign && sn_waze_guiding(), need = need_sli || yanosik;
+        /* the sign while Waze guides (its AltScreen card in nav.state) OR while Yanosik alerts + speed limit are on;
+         * Yanosik popup detection runs whenever decoder.yanosik is enabled on CarPlay */
+        const int other = 0, waze_on = sn_waze_guiding();
+        const int need_waze_sli = sign && waze_on, need_yan_sli = sign && yanosik && !waze_on;
+        const int need_sli = need_waze_sli || need_yan_sli, need = need_sli || yanosik;
         if (!need)
             prev_sig.valid = 0;
         int pic = 0, got_chroma = 0;
@@ -2929,9 +2931,9 @@ static void* sn_thread(void* arg)
             const uint8_t* u_plane = g_sn.uv;
             const uint8_t* v_plane = g_sn.uv + (size_t)(g_sn.w / 2) * (size_t)(g_sn.h / 2);
             const int ew = g_sn.w & ~1, eh = g_sn.h & ~1;
-            if (need_sli) {
+            const int x_aspect_q8 = (!g_carplay && g_opt.width > g_sn.w && g_sn.w > 0) ? (g_opt.width * 256) / g_sn.w : 256;
+            if (need_waze_sli) {
                 int alert = 0;
-                const int x_aspect_q8 = (!g_carplay && g_opt.width > g_sn.w && g_sn.w > 0) ? (g_opt.width * 256) / g_sn.w : 256;
                 const int speed = sli_analyze_yuv_aspect(g_sn.y, g_sn.w, u_plane, v_plane, g_sn.w / 2,
                                                          ew, eh, x_aspect_q8, &alert);
                 last_sli_ms = now_ms();
@@ -2941,6 +2943,14 @@ static void* sn_thread(void* arg)
                 const int cp_vis = yan_carplay_visible_yuv(g_sn.y, g_sn.w, u_plane, v_plane, g_sn.w / 2, ew, eh);
                 struct yan_popup_reading yr;
                 yan_read_popup_yuv(g_sn.y, g_sn.w, u_plane, v_plane, g_sn.w / 2, ew, eh, &yr);
+                if (need_yan_sli) {
+                    sli_pulse_read = 0;
+                    const int speed = (cp_vis || yr.valid)
+                        ? sli_analyze_yuv_fullmap(g_sn.y, g_sn.w, u_plane, v_plane, g_sn.w / 2, ew, eh, x_aspect_q8)
+                        : 0;
+                    last_sli_ms = now_ms();
+                    sli_track(speed, 0, last_sli_ms);
+                }
                 char cds[2048];
                 double kmh = 0.0;
                 if (!panel_read(TRIP_CDS_FILE, cds, sizeof(cds)) ||
@@ -2950,12 +2960,14 @@ static void* sn_thread(void* arg)
                 pthread_mutex_lock(&g_sn.lock);
                 const int was_act = g_yan.active;
                 const int was_dist = yan_active_dist_m(&g_yan);
+                const int was_lim = g_yan.active_limit_kmh;
                 yan_state_feed(&g_yan, &yr, cp_vis, g_carplay, kmh, ynow);
                 const int now_act = g_yan.active;
                 const int now_dist = yan_active_dist_m(&g_yan);
-                if (now_act != was_act || now_dist != was_dist)
-                    say("yanosik: active=%d cat=%s (%s) dist=%d m (popup=%d cp=%d)",
-                        now_act, g_yan.active_cat, yan_label_pl(g_yan.active_cat), now_dist, yr.valid, cp_vis);
+                const int now_lim = g_yan.active_limit_kmh;
+                if (now_act != was_act || now_dist != was_dist || now_lim != was_lim)
+                    say("yanosik: active=%d cat=%s (%s) dist=%d m limit=%d km/h (popup=%d cp=%d)",
+                        now_act, g_yan.active_cat, yan_label_pl(g_yan.active_cat), now_dist, now_lim, yr.valid, cp_vis);
                 yan_write_state(&g_yan);
                 pthread_mutex_unlock(&g_sn.lock);
             }
