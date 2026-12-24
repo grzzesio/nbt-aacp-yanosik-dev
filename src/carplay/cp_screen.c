@@ -262,10 +262,11 @@ static void* screen_thread(void* arg)
                 access("/fs/ram3/nbt-aa-native/decoder.hw", F_OK) == 0 &&
                 access("/fs/ram3/nbt-aa-native/decoder.hwfail", F_OK) != 0;
             const int sign = need_base && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.speedlimit", F_OK) == 0;
+            const int yan = need_base && access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.yanosik", F_OK) == 0;
             const int rb_on = need_base && sn_readback_on();
             const int rb_fail = rb_on && access(SN_READBACK_FAIL_FILE, F_OK) == 0;
-            const int need = sn_cp_need_reader_keyframe(need_base, 0, sign, sign && sn_waze_guiding(), need_base, 0,
-                                                        rb_on, rb_fail);
+            const int need = sn_cp_need_reader_keyframe(need_base, 0, sign || yan, (sign && sn_waze_guiding()) || yan,
+                                                        need_base, 0, rb_on, rb_fail);
             hidden_read = g_paused && need && !rb_on;
             if (g_paused) {
                 if (hidden_read && !sn_cp_camera())

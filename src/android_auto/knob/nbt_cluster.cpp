@@ -236,6 +236,9 @@ void readDemo() {
 }
 const char* const kSpeedFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.speedlimit";
 const char* const kSpeedFile = "/fs/ram3/nbt-aa-speedlimit";
+const char* const kYanosikFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.yanosik";
+const char* const kYanosikFile = "/fs/ram3/nbt-aa-yanosik";
+const long long kYanosikNavYieldM = 500;
 // A 6WA whose HUD shows the cluster's own 05/06 (BainHAMMER's F34, mmsa-tech's F25 X3, discussions 67 / 69): with iDrive's
 // HUD navigation on, BMW draws its arrow there at HUD size (F34 trace: the cluster's arrow x 0.59, x 43..75, y 23..68).
 // hud-6wa-05 (set by hand, for HUD navigation kept on) draws the plain 6WA's picture there at the HUD's size (g_xf), by
@@ -1015,6 +1018,26 @@ void readSpeed(Nav& n) {
     }
     fclose(f);
     if (n.speedLimit < 5 || n.speedLimit > 160) n.speedLimit = 0;
+}
+struct YanosikAlert { int active, color; long long dist_m; long mtime; std::string label; };
+bool readYanosik(YanosikAlert& y) {
+    if (access(kYanosikFlag, F_OK) != 0) return false;
+    struct stat st;
+    if (stat(kYanosikFile, &st) != 0 || time(0) - (long)st.st_mtime > 12) return false;
+    FILE* f = fopen(kYanosikFile, "r");
+    if (!f) return false;
+    y = YanosikAlert(); y.active = 0; y.color = 0; y.dist_m = -1; y.mtime = (long)st.st_mtime;
+    char line[128];
+    while (fgets(line, sizeof(line), f)) {
+        size_t l = strlen(line);
+        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+        if (!strncmp(line, "active=", 7)) y.active = atoi(line + 7);
+        else if (!strncmp(line, "label=", 6)) y.label = line + 6;
+        else if (!strncmp(line, "dist_m=", 7)) y.dist_m = atoll(line + 7);
+        else if (!strncmp(line, "color=", 6)) y.color = atoi(line + 6);
+    }
+    fclose(f);
+    return y.active > 0 && y.dist_m > 0 && !y.label.empty();
 }
 // where they show: decoder.speedlimit's word, cluster or hud; empty (the old checkbox) or anything else is both. Read
 // again only when the file's time or size changes.
@@ -2097,6 +2120,35 @@ int main(int argc, char** argv) {
             n.road = ((t - t0) / 20000) % 2 ? "B 40 Fulda" : "A 66 Frankfurt";   // shield changes every 20 s
             n.lanes = "1o,1o,3h,3h"; n.speedLimit = 50;
         } else haveNav = readNav(n);
+        bool yanosikAlert = false;
+        if (!demo && !liveDemo) {
+            YanosikAlert y;
+            if (readYanosik(y)) {
+                yanosikAlert = true;
+                const bool navActive = haveNav && time(0) - n.mtime < 15 && (n.status == 1 || n.status == 3);
+                const bool navNear = navActive && n.dist >= 0 && n.dist <= kYanosikNavYieldM;
+                if (!navActive || !navNear) {
+                    /* Variant B: no active nav or next turn > 500 m -> full Yanosik alert */
+                    n = Nav(); haveNav = true; n.mtime = y.mtime;
+                    n.status = 1; n.type = -1; n.type2 = -1; n.hasAngle = false; n.angle = 0;
+                    n.road = y.label;
+                    n.dist = y.dist_m;
+                    n.unit = (y.dist_m >= 1000) ? 3 : 1;
+                    char d[16];
+                    if (y.dist_m >= 1000) {
+                        const long long tenths = (y.dist_m + 50) / 100;
+                        snprintf(d, sizeof(d), "%lld.%lld", tenths / 10, tenths % 10);
+                    } else {
+                        snprintf(d, sizeof(d), "%lld", y.dist_m);
+                    }
+                    n.distText = d;
+                    n.alert = true;
+                } else {
+                    /* Variant B: near nav turn (<= 500 m) -> keep turn arrow, show Yanosik alert badge */
+                    n.alert = true;
+                }
+            }
+        }
         const bool fresh = haveNav && time(0) - n.mtime < 15;   // the phone updates the position about every second while it guides
         const bool bmw = t < g_bmwUntil;
         if (g_bmwResults != lastBmw) { if (!bmw || shown) printf("[cluster] iDrive navigation draws: yielding\n"); lastBmw = g_bmwResults; }
@@ -2236,7 +2288,9 @@ int main(int argc, char** argv) {
             if (!g_6wa && isRoundabout(big) && !n.hasAngle && !noWay) { n.hasAngle = true; n.angle = 90 * n.exitNo; }
             const long long ang = n.hasAngle ? n.angle : -999;
             const int where = speedWhere();
+            const int alertWhere = yanosikAlert ? kSpeedBoth : where;
             if (where && n.status == 1 && n.screen && !demo && !liveDemo) readSpeed(n);   // only while the Waze reader guides
+            if (yanosikAlert) n.alert = true;
             // with BMW's shapes, BMW's view of the manoeuvre (gv_shapes.hpp): its phase by the distance, the view by it
             int btype; unsigned bout;
             gv::fromAa(big, n.hasAngle, n.angle, btype, bout);
@@ -2260,7 +2314,7 @@ int main(int argc, char** argv) {
                 const int limit = where ? n.speedLimit : 0;   // the demo's 50 too, with the flag
                 const bool alert = n.alert;
                 // the badges where the word puts them: with hud-6wa-05 and on the colour HUD these buffers are a HUD's
-                const bool here = (where & (g_hud05 || colourHud ? kSpeedHud : kSpeedCluster)) != 0;
+                const bool here = ((where | alertWhere) & (g_hud05 || colourHud ? kSpeedHud : kSpeedCluster)) != 0;
                 const bool changed = big != drawn || ang != drawnAngle || n.exits != drawnExits || exitNumber != drawnExit || laneText != drawnLanes ||
                                      n.exitNo != drawnExitNo ||
                                      limit != drawnLimit || alert != drawnAlert || where != drawnWhere || kind != drawnKind ||
@@ -2412,7 +2466,7 @@ int main(int argc, char** argv) {
                 // HUD's plane also when its speed sign or alert changes (decoder.speedlimit's word both / hud): drawn
                 // after the arrow, as the plane is only cleared as a whole
                 const bool arrow = big != drawn || ang != drawnAngle || n.exits != drawnExits || exitNumber != drawnExit || kind != drawnKind;
-                const int hl = where & kSpeedHud ? n.speedLimit : 0; const bool ha = (where & kSpeedHud) && n.alert;
+                const int hl = where & kSpeedHud ? n.speedLimit : 0; const bool ha = (alertWhere & kSpeedHud) && n.alert;
                 if (arrow || (g_hudDev && !g_hudBitmaps && (hl != hudLimit || ha != hudAlert))) {
                     if (arrow) {
                         printf("%9.3f [cluster] big arrow: type %d (%lld m), next: type %d '%s'\n", nowMs() / 1000.0, big, n.dist,
@@ -2478,7 +2532,8 @@ int main(int argc, char** argv) {
                 // speed limit and alert, drawn into the same picture: the demo's limit, or with decoder.speedlimit the
                 // phone map's (readSpeed) when its word puts them in the cluster
                 const bool cl = !where || (where & kSpeedCluster);   // without the flag only the demo has a limit
-                const int limit = cl ? n.speedLimit : 0; const bool alert = cl && n.alert;
+                const bool clAlert = !alertWhere || (alertWhere & kSpeedCluster);
+                const int limit = cl ? n.speedLimit : 0; const bool alert = clAlert && n.alert;
                 {   // with bitmaps (hud.on) the HUD gets its own picture, at its own size (below)
                     const bool hud = g_outHud; g_outHud = hud && !g_hudBitmaps;
                     topPicture("cluster", shownShield, sh, limit, alert, kIconW, kIconH);
