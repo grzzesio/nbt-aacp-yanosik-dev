@@ -2686,7 +2686,9 @@ static void sn_off(void)
         unlink(SLI_OUT_FILE);
         say("speed limit sign: off, its file removed");
     }
-    if (!g_sn.yanosik && (g_yan.active || g_yan.pub_cat[0])) {
+    if (!g_sn.yanosik && !g_sn.grab)
+        yan_wk_free();
+    if (!g_sn.yanosik && (g_yan.active || g_yan.pub_cat[0] || g_yan.last_written_active)) {
         yan_state_reset(&g_yan);
         unlink(YAN_OUT_FILE);
         say("yanosik: off, its file removed");
@@ -2903,12 +2905,24 @@ static void yan_write_diag_locked(int enabled, double speed_kmh, long long now)
     }
 }
 
+static void yan_trigger_beep(char kind)
+{
+    const char tmp[] = YAN_BEEP_REQ_FILE ".tmp";
+    const char msg[2] = { kind, '\n' };
+    const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    const ssize_t w = write(fd, msg, sizeof(msg));
+    close(fd);
+    if (w == (ssize_t)sizeof(msg)) rename(tmp, YAN_BEEP_REQ_FILE);
+    else unlink(tmp);
+}
+
 /* Save a 2x2 downsampled 24-bit RGB BMP snapshot of the current CarPlay YUV 4:2:0 frame (~450 KB at 640x240). */
 static void yan_save_frame_bmp(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp,
                                int uvstride, int w, int h)
 {
     const int bw = w / 2, bh = h / 2;
-    if (bw < 64 || bh < 64 || bw > 1024 || bh > 600) return;
+    if (bw < 64 || bh < 64 || bw > 1024 || bh > 600 || bw * 2 > w || bh * 2 > h) return;
     const uint32_t row_bytes = (uint32_t)((bw * 3 + 3) & ~3);
     const uint32_t img_bytes = row_bytes * (uint32_t)bh;
     const uint32_t file_bytes = 54u + img_bytes;
@@ -2930,7 +2944,8 @@ static void yan_save_frame_bmp(const uint8_t* yp, int ystride, const uint8_t* up
     if (!fp) return;
     int ok = fwrite(hdr, 1, sizeof(hdr), fp) == sizeof(hdr);
     uint8_t row[3076];
-    memset(row, 0, row_bytes);
+    for (uint32_t p = (uint32_t)(bw * 3); p < row_bytes; ++p)
+        row[p] = 0;
     for (int by = bh - 1; ok && by >= 0; --by) {
         const int sy = by * 2;
         for (int bx = 0; bx < bw; ++bx) {
@@ -3043,7 +3058,9 @@ static void* sn_thread(void* arg)
             const int ew = g_sn.w & ~1, eh = g_sn.h & ~1;
             const int x_aspect_q8 = (!g_carplay && g_opt.width > g_sn.w && g_sn.w > 0) ? (g_opt.width * 256) / g_sn.w : 256;
             if (unlink(YAN_GRAB_REQ_FILE) == 0) {
+                pthread_mutex_lock(&g_sn.lock);
                 g_sn.grab = 0;
+                pthread_mutex_unlock(&g_sn.lock);
                 yan_save_frame_bmp(g_sn.y, g_sn.w, u_plane, v_plane, g_sn.w / 2, ew, eh);
             }
             if (need_waze_sli) {
@@ -3090,17 +3107,15 @@ static void* sn_thread(void* arg)
                     const int now_dist = yan_active_dist_m(&g_yan);
                     const int now_lim = g_yan.active_limit_kmh;
                     const int new_alert = now_act && (!was_act || strcmp(was_cat, g_yan.active_cat) != 0);
-                    if (new_alert && access(YAN_BEEP_FLAG_FILE, F_OK) == 0) {
-                        const int bfd = open(YAN_BEEP_REQ_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-                        if (bfd >= 0) close(bfd);
-                    }
+                    if (new_alert && access(YAN_BEEP_FLAG_FILE, F_OK) == 0)
+                        yan_trigger_beep('1');
                     const int changed = (now_act != was_act || now_zone != was_zone ||
                                          now_dist != was_dist || now_lim != was_lim);
                     if (changed)
                         say("yanosik: active=%d zone=%d cat=%s (%s) dist=%d m limit=%d km/h avg=%d (popup=%d cp=%d)",
                             now_act, now_zone, g_yan.active_cat, yan_label_pl(g_yan.active_cat),
                             now_dist, now_lim, g_yan.zone_avg_kmh, yr.valid, cp_vis);
-                    yan_write_state(&g_yan);
+                    yan_write_state_ex(&g_yan, ynow);
                     if (changed || grab_now || ynow - g_yan_diag.diag_at >= 1000)
                         yan_write_diag_locked(yanosik, kmh, ynow);
                 } else {
@@ -3352,29 +3367,36 @@ static void settings_poll(long long now)
         say("speed limit sign %s", sign ? "on" : "off");
     const int yanosik = sn_on && access(YAN_FLAG_FILE, F_OK) == 0;
     const int grab_req = g_carplay && access(YAN_GRAB_REQ_FILE, F_OK) == 0;
-    if (yanosik != g_sn.yanosik)
+    const int yan_changed = (yanosik != g_sn.yanosik);
+    if (yan_changed)
         say("yanosik alerts %s", yanosik ? "on" : "off");
     sn_readback_poll(sign || yanosik || grab_req);
     g_sn.sign = sign;
     g_sn.yanosik = yanosik;
     g_sn.grab = grab_req;
     g_sn.on = sn_on;
-    if (grab_req && !sn_readback_active())
-        close(open("/fs/ram3/nbt-aa-native/reader.key", O_WRONLY | O_CREAT, 0644));
+    if (grab_req && !sn_readback_active()) {
+        const int kfd = open("/fs/ram3/nbt-aa-native/reader.key", O_WRONLY | O_CREAT, 0644);
+        if (kfd >= 0) close(kfd);
+    }
     {
-        char cds[2048];
         double kmh = 0.0;
-        if (!panel_read(TRIP_CDS_FILE, cds, sizeof(cds)) ||
-            !cds_value(cds, "driving.speedActual", "speedActual", &kmh))
-            kmh = 0.0;
+        const int need_speed = yanosik || grab_req || g_yan.active;
+        if (need_speed) {
+            char cds[2048];
+            if (!panel_read(TRIP_CDS_FILE, cds, sizeof(cds)) ||
+                !cds_value(cds, "driving.speedActual", "speedActual", &kmh))
+                kmh = 0.0;
+        }
         pthread_mutex_lock(&g_sn.lock);
         if (!g_sn.busy)
             sn_off();
         if (yanosik && g_yan.active) {
             yan_state_tick(&g_yan, g_carplay, kmh, now);
-            yan_write_state(&g_yan);
+            yan_write_state_ex(&g_yan, now);
         }
-        if (now - g_yan_diag.diag_at >= 1000)
+        if (yan_changed || g_yan_diag.diag_at == 0 ||
+            ((yanosik || grab_req) && now - g_yan_diag.diag_at >= 1000))
             yan_write_diag_locked(yanosik, kmh, now);
         pthread_mutex_unlock(&g_sn.lock);
     }

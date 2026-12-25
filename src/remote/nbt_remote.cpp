@@ -1892,6 +1892,8 @@ void yanosikSim(const Map& a) {
         body = "active=1\ncategory=speed_check\nlabel=Kontrola\ndist_m=250\ncolor=2\nlimit=50\nin_zone=0\navg_kmh=0\npreset=police\n";
     else if (preset == "roadworks")
         body = "active=1\ncategory=roadworks\nlabel=Roboty drogowe\ndist_m=400\ncolor=4\nlimit=50\nin_zone=0\navg_kmh=0\npreset=roadworks\n";
+    else if (preset == "accident")
+        body = "active=1\ncategory=accident\nlabel=Wypadek\ndist_m=300\ncolor=5\nlimit=90\nin_zone=0\navg_kmh=0\npreset=accident\n";
     else if (preset == "unmarked")
         body = "active=1\ncategory=unmarked_police\nlabel=Nieoznakowani\ndist_m=1400\ncolor=6\nlimit=0\nin_zone=0\navg_kmh=0\npreset=unmarked\n";
     if (!body) {
@@ -1902,7 +1904,7 @@ void yanosikSim(const Map& a) {
     if (!writeFile(YANOSIK_SIM, body)) say("yanosik: simulation NOT written");
     else say("yanosik: simulation preset %s", preset.c_str());
     if (access((settings::g_top + Str(RT_DIR "/yanosik-beep")).c_str(), F_OK) == 0)
-        touch(YANOSIK_BEEP);
+        writeFile(YANOSIK_BEEP, "1\n");
 }
 // a number from the page within its bounds, as text
 Str clamped(const Str& v, double lo, double hi) {
@@ -2011,7 +2013,7 @@ void message(Conn* c, const Str& text) {
         touch(YANOSIK_GRAB_REQ);
         say("yanosik: CarPlay frame capture requested");
     } else if (m["action"] == "yanosik_beep") {
-        touch(YANOSIK_BEEP);
+        writeFile(YANOSIK_BEEP, "1\n");
         say("yanosik: test chime requested");
     } else if (m["action"] == "route_stop") {
         unlink(ROUTE_FILE);

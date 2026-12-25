@@ -1061,6 +1061,17 @@ double readTripSpeedKmh(bool* hasSpeed = 0) {
     if (hasSpeed) *hasSpeed = false;
     struct stat st;
     if (stat(kTripCdsFile, &st) != 0 || time(0) - (long)st.st_mtime > 10) return 0.0;
+    static ino_t c_ino = 0;
+    static time_t c_mtime = 0;
+    static off_t c_size = -1;
+    static bool c_has = false;
+    static double c_speed = 0.0;
+    if (st.st_ino == c_ino && st.st_mtime == c_mtime && st.st_size == c_size) {
+        if (hasSpeed) *hasSpeed = c_has;
+        return c_speed;
+    }
+    c_ino = st.st_ino; c_mtime = st.st_mtime; c_size = st.st_size;
+    c_has = false; c_speed = 0.0;
     FILE* f = fopen(kTripCdsFile, "r");
     if (!f) return 0.0;
     char buf[2048];
@@ -1073,12 +1084,12 @@ double readTripSpeedKmh(bool* hasSpeed = 0) {
         const char* p = strstr(line, "\"speedActual\":");
         double v = 0.0;
         if (p && (!end || p < end) && sscanf(p + 14, "%lf", &v) == 1 && v >= 0.0) {
-            if (hasSpeed) *hasSpeed = true;
-            return v;
+            c_has = true; c_speed = v;
         }
         break;
     }
-    return 0.0;
+    if (hasSpeed) *hasSpeed = c_has;
+    return c_speed;
 }
 enum YanIcon { kYanIconNone = 0, kYanIconCamera, kYanIconOpp, kYanIconPolice, kYanIconCone, kYanIconTri };
 int yanosikIconOf(const std::string& cat) {
@@ -1101,29 +1112,42 @@ bool readYanosik(YanosikAlert& y, bool& fromSim) {
         if (stat(kYanosikFile, &st) != 0 || time(0) - (long)st.st_mtime > 12) return false;
         path = kYanosikFile;
     }
-    FILE* f = fopen(path, "r");
-    if (!f) return false;
-    y = YanosikAlert();
-    y.active = y.color = y.limit = y.in_zone = y.avg_kmh = 0;
-    y.dist_m = -1; y.section_len_m = 0;
-    y.mtime = fromSim ? (long)time(0) : (long)st.st_mtime;
-    char line[128];
-    while (fgets(line, sizeof(line), f)) {
-        size_t l = strlen(line);
-        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
-        if (!strncmp(line, "active=", 7)) y.active = atoi(line + 7);
-        else if (!strncmp(line, "category=", 9)) y.category = line + 9;
-        else if (!strncmp(line, "label=", 6)) y.label = line + 6;
-        else if (!strncmp(line, "dist_m=", 7)) y.dist_m = atoll(line + 7);
-        else if (!strncmp(line, "color=", 6)) y.color = atoi(line + 6);
-        else if (!strncmp(line, "limit=", 6)) y.limit = atoi(line + 6);
-        else if (!strncmp(line, "in_zone=", 8)) y.in_zone = atoi(line + 8);
-        else if (!strncmp(line, "avg_kmh=", 8)) y.avg_kmh = atoi(line + 8);
-        else if (!strncmp(line, "section_len_m=", 14)) y.section_len_m = atoll(line + 14);
+    static bool c_sim = false;
+    static ino_t c_ino = 0;
+    static time_t c_mtime = 0;
+    static off_t c_size = -1;
+    static bool c_valid = false;
+    static YanosikAlert c_alert;
+    if (fromSim != c_sim || st.st_ino != c_ino || st.st_mtime != c_mtime || st.st_size != c_size) {
+        c_sim = fromSim; c_ino = st.st_ino; c_mtime = st.st_mtime; c_size = st.st_size;
+        c_valid = false;
+        FILE* f = fopen(path, "r");
+        if (!f) return false;
+        c_alert = YanosikAlert();
+        c_alert.active = c_alert.color = c_alert.limit = c_alert.in_zone = c_alert.avg_kmh = 0;
+        c_alert.dist_m = -1; c_alert.section_len_m = 0;
+        char line[128];
+        while (fgets(line, sizeof(line), f)) {
+            size_t l = strlen(line);
+            while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+            if (!strncmp(line, "active=", 7)) c_alert.active = atoi(line + 7);
+            else if (!strncmp(line, "category=", 9)) c_alert.category = line + 9;
+            else if (!strncmp(line, "label=", 6)) c_alert.label = line + 6;
+            else if (!strncmp(line, "dist_m=", 7)) c_alert.dist_m = atoll(line + 7);
+            else if (!strncmp(line, "color=", 6)) c_alert.color = atoi(line + 6);
+            else if (!strncmp(line, "limit=", 6)) c_alert.limit = atoi(line + 6);
+            else if (!strncmp(line, "in_zone=", 8)) c_alert.in_zone = atoi(line + 8);
+            else if (!strncmp(line, "avg_kmh=", 8)) c_alert.avg_kmh = atoi(line + 8);
+            else if (!strncmp(line, "section_len_m=", 14)) c_alert.section_len_m = atoll(line + 14);
+        }
+        fclose(f);
+        if (c_alert.limit < 5 || c_alert.limit > 160) c_alert.limit = 0;
+        c_valid = c_alert.active > 0 && c_alert.dist_m > 0 && !c_alert.label.empty();
     }
-    fclose(f);
-    if (y.limit < 5 || y.limit > 160) y.limit = 0;
-    return y.active > 0 && y.dist_m > 0 && !y.label.empty();
+    if (!c_valid) return false;
+    y = c_alert;
+    y.mtime = fromSim ? (long)time(0) : (long)st.st_mtime;
+    return true;
 }
 // where they show: decoder.speedlimit's word, cluster or hud; empty (the old checkbox) or anything else is both. Read
 // again only when the file's time or size changes.
@@ -1528,6 +1552,7 @@ void vectorYanosikIcon(int icon, double cx, double cy, double r, int accentCol, 
     int curCol = -1;
     for (unsigned i = 0; i < ic.count; ++i) {
         const yanicon::Poly& pl = yanicon::kPolys[ic.first + i];
+        if (pl.n < 3 || (size_t)pl.off + (size_t)pl.n * 2 > sizeof(yanicon::kPts)) continue;
         const int col = (pl.col == 0) ? greyCol : (pl.col == 1) ? bodyCol : accentCol;
         if (col != curCol) { colour(g_inst, (uint8_t)col); curCol = col; }
         std::vector<Pt> pts;
@@ -1597,7 +1622,7 @@ void badges(BadgePlace at, bool lanes, int limit, bool alert, int yanIcon = kYan
         }
     } else {
         if (centerIcon && yanIcon != kYanIconNone) {
-            vectorYanosikIcon(yanIcon, 84, 78, 42, alert ? kHudAmber : kHudWhite, kHudWhite, kHudGrey, true);
+            vectorYanosikIcon(yanIcon, limit > 0 ? 84 : 110, 78, 42, alert ? kHudAmber : kHudWhite, kHudWhite, kHudGrey, true);
             if (limit > 0) vectorSign(168, 78, 24, limit, true);
         } else {
             if (limit > 0) vectorSign(44, 100, 18, limit, true);
@@ -2486,14 +2511,19 @@ int main(int argc, char** argv) {
             if (yanosikAlert) n.alert = true;
             bool overspeedAlert = false;
             const int margin = (!demo && !liveDemo) ? overspeedMargin() : 0;
-            if (margin > 0 && limitWhere != kSpeedOff && n.speedLimit > 0 &&
+            if (hasTripSpeed && margin > 0 && limitWhere != kSpeedOff && n.speedLimit > 0 &&
                 tripSpeedKmh >= (double)(n.speedLimit + margin)) {
                 n.alert = true;
                 overspeedAlert = true;
             }
             if ((overspeedAlert || yanosikOppUrgent) && !yanosikSim &&
                 access(kYanosikBeepFlag, F_OK) == 0 && t - lastUrgentBeepMs >= 15000) {
-                if (FILE* bf = fopen(kYanosikBeepReq, "w")) { fputs("2\n", bf); fclose(bf); }
+                const std::string tmp = std::string(kYanosikBeepReq) + ".tmp";
+                if (FILE* bf = fopen(tmp.c_str(), "w")) {
+                    const bool ok = fputs("2\n", bf) >= 0;
+                    if (fclose(bf) == 0 && ok) rename(tmp.c_str(), kYanosikBeepReq);
+                    else unlink(tmp.c_str());
+                }
                 lastUrgentBeepMs = t;
             }
             const int alertWhere = (yanosikAlert || overspeedAlert || yanosikCenter) ? (where ? where : kSpeedBoth) : where;

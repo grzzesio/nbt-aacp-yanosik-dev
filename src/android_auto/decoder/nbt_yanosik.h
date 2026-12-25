@@ -730,23 +730,50 @@ static inline float yan_blob_cx(const struct yan_blob* b) { return 0.5f * (float
 static inline float yan_blob_cy(const struct yan_blob* b) { return 0.5f * (float)(b->y0 + b->y1); }
 static inline float yan_blob_r(const struct yan_blob* b) { return 0.25f * (float)(yan_blob_w(b) + yan_blob_h(b)); }
 
-/* Static work buffers for popup ROI (max 1300 x 170 = 221,000 px) — single reader thread. */
+/* Lazily allocated work buffers for popup ROI (max 1300 x 170 = 221,000 px, ~2.2 MB) — single reader thread. */
 #define YAN_ROI_MAX_W 1300
 #define YAN_ROI_MAX_H 170
 #define YAN_ROI_MAX_PX (YAN_ROI_MAX_W * YAN_ROI_MAX_H)
 
-static struct {
+struct yan_work {
     uint8_t mask[YAN_ROI_MAX_PX];
     int queue[YAN_ROI_MAX_PX];
     int best_px[YAN_ROI_MAX_PX];
     uint8_t norm[YAN_ROI_MAX_PX];
-} g_yan_wk;
+};
+
+static struct yan_work* g_yan_wk = NULL;
+
+static int yan_wk_ensure(void)
+{
+    if (!g_yan_wk)
+        g_yan_wk = (struct yan_work*)calloc(1, sizeof(*g_yan_wk));
+    return g_yan_wk != NULL;
+}
+
+static inline void yan_wk_free(void)
+{
+    free(g_yan_wk);
+    g_yan_wk = NULL;
+}
+
+static void yan_mask_clear_rect(uint8_t* buf, int stride, int x0, int y0, int x1, int y1)
+{
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > stride) x1 = stride;
+    if (x1 <= x0 || y1 <= y0) return;
+    const size_t row_len = (size_t)(x1 - x0);
+    for (int y = y0; y < y1; ++y)
+        memset(buf + y * stride + x0, 0, row_len);
+}
 
 static struct yan_blob yan_largest_blob(int roi_w, int roi_h, int x0, int y0, int x1, int y1,
                                         int save_pixels, int* out_n_px)
 {
     struct yan_blob best = {0, 0, 0, -1, -1};
     if (out_n_px) *out_n_px = 0;
+    if (!g_yan_wk) return best;
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
     if (x1 > roi_w) x1 = roi_w;
@@ -756,13 +783,13 @@ static struct yan_blob yan_largest_blob(int roi_w, int roi_h, int x0, int y0, in
     for (int y = y0; y < y1; ++y) {
         for (int x = x0; x < x1; ++x) {
             const int start = y * roi_w + x;
-            if (g_yan_wk.mask[start] != 1) continue;
+            if (g_yan_wk->mask[start] != 1) continue;
             struct yan_blob b = {0, x1, y1, -1, -1};
             int qn = 0;
-            g_yan_wk.queue[qn++] = start;
-            g_yan_wk.mask[start] = 2;
+            g_yan_wk->queue[qn++] = start;
+            g_yan_wk->mask[start] = 2;
             for (int qi = 0; qi < qn; ++qi) {
-                const int cur = g_yan_wk.queue[qi];
+                const int cur = g_yan_wk->queue[qi];
                 const int cx = cur % roi_w, cy = cur / roi_w;
                 ++b.n;
                 if (cx < b.x0) b.x0 = cx;
@@ -776,9 +803,9 @@ static struct yan_blob yan_largest_blob(int roi_w, int roi_h, int x0, int y0, in
                         const int nx = cx + dx;
                         if (nx < x0 || nx >= x1) continue;
                         const int ni = ny * roi_w + nx;
-                        if (g_yan_wk.mask[ni] == 1) {
-                            g_yan_wk.mask[ni] = 2;
-                            g_yan_wk.queue[qn++] = ni;
+                        if (g_yan_wk->mask[ni] == 1) {
+                            g_yan_wk->mask[ni] = 2;
+                            g_yan_wk->queue[qn++] = ni;
                         }
                     }
                 }
@@ -786,7 +813,7 @@ static struct yan_blob yan_largest_blob(int roi_w, int roi_h, int x0, int y0, in
             if (b.n > best.n) {
                 best = b;
                 if (save_pixels && out_n_px) {
-                    memcpy(g_yan_wk.best_px, g_yan_wk.queue, sizeof(int) * (size_t)qn);
+                    memcpy(g_yan_wk->best_px, g_yan_wk->queue, sizeof(int) * (size_t)qn);
                     *out_n_px = qn;
                 }
             }
@@ -798,17 +825,20 @@ static struct yan_blob yan_largest_blob(int roi_w, int roi_h, int x0, int y0, in
 static float yan_ring_share_mask(int roi_w, int roi_h, float cx, float cy, float r_in, float r_out)
 {
     int hit = 0, tot = 0;
+    const float r_in2 = r_in * r_in, r_out2 = r_out * r_out;
     const int x0 = yan_clamp_int((int)(cx - r_out), 0, roi_w - 1);
     const int x1 = yan_clamp_int((int)(cx + r_out) + 1, 0, roi_w - 1);
     const int y0 = yan_clamp_int((int)(cy - r_out), 0, roi_h - 1);
     const int y1 = yan_clamp_int((int)(cy + r_out) + 1, 0, roi_h - 1);
     for (int y = y0; y <= y1; ++y) {
+        const float dy = (float)y - cy;
+        const float dy2 = dy * dy;
         for (int x = x0; x <= x1; ++x) {
-            const float dx = (float)x - cx, dy = (float)y - cy;
-            const float d = sqrtf(dx * dx + dy * dy);
-            if (d < r_in || d > r_out) continue;
+            const float dx = (float)x - cx;
+            const float d2 = dx * dx + dy2;
+            if (d2 < r_in2 || d2 > r_out2) continue;
             ++tot;
-            if (g_yan_wk.mask[y * roi_w + x] != 0) ++hit;
+            if (g_yan_wk->mask[y * roi_w + x] != 0) ++hit;
         }
     }
     return tot > 0 ? (float)hit / (float)tot : 1.0f;
@@ -825,10 +855,25 @@ static int yan_round_blob_ok(const struct yan_blob* b, int dmin, int dmax, float
     return (float)b->n >= min_fill * 3.14159265f * r * r;
 }
 
-/* Match a glyph box in g_yan_wk.norm against yan_font_tpl (8x12 zero-mean cosine). */
+/* Match a glyph box in g_yan_wk->norm against yan_font_tpl (8x12 zero-mean cosine). */
 static char yan_match_glyph(int roi_w, int x0, int y0, int x1, int y1,
                             const char* allowed, float cap_ratio, float* out_score)
 {
+    static float g_yan_tpl_inv_norm[YAN_NFONT_GLYPHS];
+    static int g_yan_tpl_ready = 0;
+    if (!g_yan_tpl_ready) {
+        for (int t = 0; t < YAN_NFONT_GLYPHS; ++t) {
+            float tss = 0.0f;
+            const signed char* tp = yan_font_tpl[t];
+            for (int i = 0; i < 96; ++i) {
+                const float tv = (float)tp[i];
+                tss += tv * tv;
+            }
+            g_yan_tpl_inv_norm[t] = tss > 1e-6f ? (1.0f / sqrtf(tss)) : 0.0f;
+        }
+        g_yan_tpl_ready = 1;
+    }
+
     const int bw_raw = x1 - x0 + 1;
     const int bh = y1 - y0 + 1;
     if (bw_raw <= 0 || bh <= 0) {
@@ -851,7 +896,7 @@ static char yan_match_glyph(int roi_w, int x0, int y0, int x1, int y1,
                         acc += 0.0f;
                     } else {
                         const int ix = yan_clamp_int((int)(fx + 0.5f), x0, x1);
-                        acc += (float)g_yan_wk.norm[iy * roi_w + ix] / 255.0f;
+                        acc += (float)g_yan_wk->norm[iy * roi_w + ix] / 255.0f;
                     }
                 }
             }
@@ -879,14 +924,11 @@ static char yan_match_glyph(int roi_w, int x0, int y0, int x1, int y1,
     for (int t = 0; t < YAN_NFONT_GLYPHS; ++t) {
         const char ch = yan_font_ch[t];
         if (allowed && !strchr(allowed, ch)) continue;
-        float dot = 0.0f, tss = 0.0f;
+        float dot = 0.0f;
         const signed char* tp = yan_font_tpl[t];
-        for (int i = 0; i < 96; ++i) {
-            const float tv = (float)tp[i];
-            dot += g[i] * tv;
-            tss += tv * tv;
-        }
-        float sc = (dot * inv_n) / sqrtf(tss);
+        for (int i = 0; i < 96; ++i)
+            dot += g[i] * (float)tp[i];
+        float sc = dot * inv_n * g_yan_tpl_inv_norm[t];
         /* Mild aspect and relative-height penalties to separate I/l/1 and c/C/o/O */
         const int da = abs(obs_asp - yan_font_aspect[t]);
         if (da > 220) sc -= (float)(da - 220) * 0.0005f;
@@ -905,7 +947,7 @@ struct yan_box {
     int x0, y0, x1, y1;
 };
 
-/* Segment horizontal glyph boxes in g_yan_wk.norm[y0..y1) x [x0..x1). */
+/* Segment horizontal glyph boxes in g_yan_wk->norm[y0..y1) x [x0..x1). */
 static int yan_segment_row_boxes(int roi_w, int x0, int y0, int x1, int y1, int th,
                                  struct yan_box* out, int max_out)
 {
@@ -915,7 +957,7 @@ static int yan_segment_row_boxes(int roi_w, int x0, int y0, int x1, int y1, int 
         int hit = 0;
         if (x < x1) {
             for (int y = y0; y < y1; ++y)
-                if (g_yan_wk.norm[y * roi_w + x] >= th) { hit = 1; break; }
+                if (g_yan_wk->norm[y * roi_w + x] >= th) { hit = 1; break; }
         }
         if (hit && !in_b) {
             in_b = 1;
@@ -926,7 +968,7 @@ static int yan_segment_row_boxes(int roi_w, int x0, int y0, int x1, int y1, int 
             int by0 = y1, by1 = -1;
             for (int yy = y0; yy < y1; ++yy) {
                 for (int xx = bx0; xx <= bx1; ++xx) {
-                    if (g_yan_wk.norm[yy * roi_w + xx] >= th) {
+                    if (g_yan_wk->norm[yy * roi_w + xx] >= th) {
                         if (yy < by0) by0 = yy;
                         if (yy > by1) by1 = yy;
                     }
@@ -1061,6 +1103,7 @@ static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up
     if (crop_x + roi_w > w) roi_w = w - crop_x;
     if (crop_y + roi_h > h) roi_h = h - crop_y;
     if (roi_w < 200 || roi_h < 50 || roi_w > YAN_ROI_MAX_W || roi_h > YAN_ROI_MAX_H) return;
+    if (!yan_wk_ensure()) return;
 
     /* 1. Popup background median luma & IQR */
     int hist[256];
@@ -1110,34 +1153,42 @@ static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up
     const int btn_x0 = (int)(1070.0f * sx), btn_x1 = yan_clamp_int((int)(1252.0f * sx), 1, roi_w);
     const int text_x0_min = (int)(280.0f * sx);
 
-    /* 2. Event_Icon disk: dominant saturated hue, fallback to bright neutral white/grey disk */
+    /* 2. Event_Icon disk: single-pass HSV scan, fallback to bright neutral white/grey disk */
+    const float ds = (sx < sy) ? sx : sy;
+    const int ring_pad = (int)(16.0f * ds) + 2;
+    const int dy_p0 = (ay0 - ring_pad > 0) ? (ay0 - ring_pad) : 0;
+    const int dy_p1 = (ay1 + ring_pad < roi_h) ? (ay1 + ring_pad) : roi_h;
+    const int dx_p0 = (disk_x0 - ring_pad > 0) ? (disk_x0 - ring_pad) : 0;
+    const int dx_p1 = (disk_x1 + ring_pad < roi_w) ? (disk_x1 + ring_pad) : roi_w;
+    yan_mask_clear_rect(g_yan_wk->mask, roi_w, dx_p0, dy_p0, dx_p1, dy_p1);
+
     int chist[6] = {0, 0, 0, 0, 0, 0};
     for (int y = ay0; y < ay1; ++y) {
         for (int x = disk_x0; x < disk_x1; ++x) {
             int r, g, b;
             yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
             const int c = yan_classify_icon_color(r, g, b);
-            if (c >= YAN_COLOR_YELLOW && c <= YAN_COLOR_RED) ++chist[c];
+            if (c >= YAN_COLOR_YELLOW && c <= YAN_COLOR_RED) {
+                ++chist[c];
+                g_yan_wk->mask[y * roi_w + x] = (uint8_t)c;
+            }
         }
     }
     int disk_c = 0;
     for (int c = 1; c < 6; ++c)
         if (chist[c] > chist[disk_c]) disk_c = c;
 
-    const float ds = (sx < sy) ? sx : sy;
     const int d_min = (int)(62.0f * ds), d_max = (int)(100.0f * ds + 1.5f);
     struct yan_blob disk = {0, 0, 0, -1, -1};
     int disk_npx = 0, disk_found = 0;
 
     if (disk_c > 0) {
-        memset(g_yan_wk.mask, 0, (size_t)roi_w * (size_t)roi_h);
-        for (int y = ay0; y < ay1; ++y)
-            for (int x = disk_x0; x < disk_x1; ++x) {
-                int r, g, b;
-                yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
-                if (yan_classify_icon_color(r, g, b) == disk_c)
-                    g_yan_wk.mask[y * roi_w + x] = 1;
-            }
+        const uint8_t target = (uint8_t)disk_c;
+        for (int y = ay0; y < ay1; ++y) {
+            uint8_t* row = g_yan_wk->mask + y * roi_w;
+            for (int x = disk_x0; x < disk_x1; ++x)
+                row[x] = (row[x] == target) ? 1 : 0;
+        }
         disk = yan_largest_blob(roi_w, roi_h, disk_x0, ay0, disk_x1, ay1, 1, &disk_npx);
         if (yan_round_blob_ok(&disk, d_min, d_max, 0.50f) &&
             yan_ring_share_mask(roi_w, roi_h, yan_blob_cx(&disk), yan_blob_cy(&disk),
@@ -1146,13 +1197,13 @@ static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up
     }
     if (!disk_found) {
         const int w_min = (bg_l + 50 > 165) ? (bg_l + 50) : 165;
-        memset(g_yan_wk.mask, 0, (size_t)roi_w * (size_t)roi_h);
+        yan_mask_clear_rect(g_yan_wk->mask, roi_w, dx_p0, dy_p0, dx_p1, dy_p1);
         for (int y = ay0; y < ay1; ++y)
             for (int x = disk_x0; x < disk_x1; ++x) {
                 int r, g, b;
                 yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
                 if (yan_rgb_luma(r, g, b) >= w_min && yan_rgb_chroma(r, g, b) <= 30)
-                    g_yan_wk.mask[y * roi_w + x] = 1;
+                    g_yan_wk->mask[y * roi_w + x] = 1;
             }
         disk = yan_largest_blob(roi_w, roi_h, disk_x0, ay0, disk_x1, ay1, 1, &disk_npx);
         if (yan_round_blob_ok(&disk, d_min, d_max, 0.50f) &&
@@ -1163,13 +1214,17 @@ static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up
     if (!disk_found) return;
 
     /* 3. Round light-grey button with chevron on the right */
-    memset(g_yan_wk.mask, 0, (size_t)roi_w * (size_t)roi_h);
+    {
+        const int bx_p0 = (btn_x0 - ring_pad > 0) ? (btn_x0 - ring_pad) : 0;
+        const int bx_p1 = (btn_x1 + ring_pad < roi_w) ? (btn_x1 + ring_pad) : roi_w;
+        yan_mask_clear_rect(g_yan_wk->mask, roi_w, bx_p0, dy_p0, bx_p1, dy_p1);
+    }
     for (int y = ay0; y < ay1; ++y)
         for (int x = btn_x0; x < btn_x1; ++x) {
             int r, g, b;
             yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
             if (yan_rgb_luma(r, g, b) >= 150 && yan_rgb_chroma(r, g, b) <= 30)
-                g_yan_wk.mask[y * roi_w + x] = 1;
+                g_yan_wk->mask[y * roi_w + x] = 1;
         }
     const struct yan_blob btn = yan_largest_blob(roi_w, roi_h, btn_x0, ay0, btn_x1, ay1, 0, NULL);
     if (!yan_round_blob_ok(&btn, (int)(66.0f * ds), (int)(104.0f * ds + 1.5f), 0.72f)) return;
@@ -1179,14 +1234,14 @@ static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up
     if (fabsf(yan_blob_cy(&btn) - yan_blob_cy(&disk)) > 14.0f * sy) return;
 
     /* 4. Left Yanosik app icon: neutral rounded square clearly darker or brighter than popup */
-    memset(g_yan_wk.mask, 0, (size_t)roi_w * (size_t)roi_h);
+    yan_mask_clear_rect(g_yan_wk->mask, roi_w, icon_x0, ay0, icon_x1, ay1);
     for (int y = ay0; y < ay1; ++y)
         for (int x = icon_x0; x < icon_x1; ++x) {
             int r, g, b;
             yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
             const int l = yan_rgb_luma(r, g, b);
             if (abs(l - bg_l) >= 45 && (l <= 60 || l >= 200) && yan_rgb_chroma(r, g, b) <= 30)
-                g_yan_wk.mask[y * roi_w + x] = 1;
+                g_yan_wk->mask[y * roi_w + x] = 1;
         }
     const struct yan_blob app = yan_largest_blob(roi_w, roi_h, icon_x0, ay0, icon_x1, ay1, 0, NULL);
     const int aw = yan_blob_w(&app), ah = yan_blob_h(&app);
@@ -1205,7 +1260,7 @@ static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up
         memset(gh, 0, sizeof(gh));
         memset(bh, 0, sizeof(bh));
         for (int i = 0; i < disk_npx; ++i) {
-            const int off = g_yan_wk.best_px[i];
+            const int off = g_yan_wk->best_px[i];
             int r, g, b;
             yan_sample_rgb(yp, ystride, up, vp, uvstride,
                            crop_x + (off % roi_w), crop_y + (off / roi_w), &r, &g, &b);
@@ -1230,7 +1285,7 @@ static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up
     const int ty0 = (int)(4.0f * sy);
     const int ty1 = yan_clamp_int((int)(148.0f * sy), ty0 + 10, roi_h);
 
-    memset(g_yan_wk.norm, 0, (size_t)roi_w * (size_t)roi_h);
+    yan_mask_clear_rect(g_yan_wk->norm, roi_w, tx0, ty0, tx1, ty1);
     const int lo = bg_l + 25;
     const int span = (235 - lo > 60) ? (235 - lo) : 60;
     int row_hits[YAN_ROI_MAX_H];
@@ -1241,7 +1296,7 @@ static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up
             yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
             if (yan_rgb_chroma(r, g, b) > 40) continue;
             const int v = yan_clamp_int((yan_rgb_luma(r, g, b) - lo) * 255 / span, 0, 255);
-            g_yan_wk.norm[y * roi_w + x] = (uint8_t)v;
+            g_yan_wk->norm[y * roi_w + x] = (uint8_t)v;
             if (v >= 128) ++row_hits[y];
         }
     }
@@ -1421,14 +1476,24 @@ struct yan_state {
     int has_completed;
     char completed_cat[32];
     int completed_dist_m;
+
+    /* Lazy initialization + write deduplication / heartbeat cache */
+    int inited;
+    long long last_write_ms;
+    int last_written_active;
+    char last_written_buf[352];
 };
 
 static void yan_state_reset(struct yan_state* st)
 {
     memset(st, 0, sizeof(*st));
+    st->inited = 1;
     st->pending_dist_m = -1;
     st->pub_dist_m = -1;
     st->absent_since_ms = -1;
+    st->last_write_ms = 0;
+    st->last_written_active = 0;
+    st->last_written_buf[0] = '\0';
 }
 
 static void yan_tracker_step_internal(struct yan_state* st, int carplay_session, double speed_kmh, long long now_ms)
@@ -1538,6 +1603,7 @@ static void yan_tracker_step_internal(struct yan_state* st, int carplay_session,
 static void yan_state_feed(struct yan_state* st, const struct yan_popup_reading* r,
                            int carplay_visible, int carplay_session, double speed_kmh, long long now_ms)
 {
+    if (!st->inited) yan_state_reset(st);
     if (!carplay_session) {
         yan_tracker_step_internal(st, 0, speed_kmh, now_ms);
         return;
@@ -1603,6 +1669,7 @@ static void yan_state_feed(struct yan_state* st, const struct yan_popup_reading*
 
 static void yan_state_tick(struct yan_state* st, int carplay_session, double speed_kmh, long long now_ms)
 {
+    if (!st->inited) yan_state_reset(st);
     yan_tracker_step_internal(st, carplay_session, speed_kmh, now_ms);
 }
 
@@ -1629,11 +1696,18 @@ static inline void yan_active_label(const struct yan_state* st, char* out, size_
     snprintf(out, out_sz, "%s", yan_label_pl(st->active_cat));
 }
 
-static inline void yan_write_state(const struct yan_state* st)
+static inline void yan_write_state_ex(struct yan_state* st, long long now_ms)
 {
     const int dist_m = yan_active_dist_m(st);
     if (!st || !st->active || dist_m <= 0) {
-        unlink(YAN_OUT_FILE);
+        if (!st || st->last_written_active) {
+            unlink(YAN_OUT_FILE);
+            if (st) {
+                st->last_written_active = 0;
+                st->last_written_buf[0] = '\0';
+                st->last_write_ms = now_ms;
+            }
+        }
         return;
     }
     char label[64];
@@ -1646,12 +1720,25 @@ static inline void yan_write_state(const struct yan_state* st)
                            st->active_color, st->active_limit_kmh,
                            st->in_zone, st->zone_avg_kmh, st->active_section_len_m);
     if (n <= 0 || n >= (int)sizeof(buf)) return;
+    if (st->last_written_active && strcmp(buf, st->last_written_buf) == 0 &&
+        now_ms > 0 && now_ms - st->last_write_ms < 4000)
+        return;
     const int fd = open(YAN_TMP_FILE, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) return;
     const ssize_t w = write(fd, buf, (size_t)n);
     close(fd);
-    if (w == n) rename(YAN_TMP_FILE, YAN_OUT_FILE);
-    else unlink(YAN_TMP_FILE);
+    if (w == n && rename(YAN_TMP_FILE, YAN_OUT_FILE) == 0) {
+        st->last_written_active = 1;
+        st->last_write_ms = now_ms;
+        memcpy(st->last_written_buf, buf, (size_t)n + 1);
+    } else {
+        unlink(YAN_TMP_FILE);
+    }
+}
+
+static inline void yan_write_state(struct yan_state* st)
+{
+    yan_write_state_ex(st, 0);
 }
 
 #endif

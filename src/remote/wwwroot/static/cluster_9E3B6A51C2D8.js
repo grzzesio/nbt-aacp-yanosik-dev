@@ -122,32 +122,37 @@ function Cluster_YanosikShow(st) {
         b.classList.toggle("active", on);
     });
     const badge = document.getElementById("yanStatusBadge");
-    if (sim.active == "1") {
-        badge.className = "badge bg-warning text-dark ms-1";
-        badge.textContent = "SIM: " + (sim.label || "") + " (" + (sim.dist_m || "0") + " m)";
-    } else if (a.active == "1" || d.active == "1") {
-        badge.className = "badge " + (d.in_zone == "1" ? "bg-success" : "bg-danger") + " ms-1";
-        badge.textContent = (a.label || d.label || "Alert") + " • " + (a.dist_m || d.dist_m || "0") + " m";
-    } else if (d.enabled == "1") {
-        badge.className = "badge bg-primary ms-1";
-        badge.textContent = d.carplay_vis == "1" ? "CarPlay OK" : "Armed";
-    } else {
-        badge.className = "badge bg-secondary ms-1";
-        badge.textContent = "Idle";
+    if (badge) {
+        if (sim.active == "1") {
+            badge.className = "badge bg-warning text-dark ms-1";
+            badge.textContent = "SIM: " + (sim.label || "") + " (" + (sim.dist_m || "0") + " m)";
+        } else if (a.active == "1" || d.active == "1") {
+            badge.className = "badge " + (d.in_zone == "1" ? "bg-success" : "bg-danger") + " ms-1";
+            badge.textContent = (a.label || d.label || "Alert") + " • " + (a.dist_m || d.dist_m || "0") + " m";
+        } else if (d.enabled == "1") {
+            badge.className = "badge bg-primary ms-1";
+            badge.textContent = d.carplay_vis == "1" ? "CarPlay OK" : "Armed";
+        } else {
+            badge.className = "badge bg-secondary ms-1";
+            badge.textContent = "Idle";
+        }
     }
-    const colors = ["-", "yellow", "blue", "green", "orange", "red", "white"];
-    const ic = colors[parseInt(d.icon_color || "0")] || "-";
-    const lines = [
-        "enabled=" + (d.enabled || "0") + "  carplay_vis=" + (d.carplay_vis || "0") + "  popup_vis=" + (d.popup_vis || "0") +
-            "  frames=" + (d.frames || "0") + " (" + (d.res || "-") + ")",
-        "active=" + (d.active || "0") + "  in_zone=" + (d.in_zone || "0") + "  cat=" + (d.category || "-") +
-            "  color=" + ic + "  dist=" + (d.dist_m || "0") + " m",
-        "opp_limit=" + (d.limit_kmh || "0") + " km/h  opp_len=" + (d.section_len_m || "0") + " m  opp_avg=" + (d.avg_kmh || "0") +
-            " km/h  map_sli=" + (d.sli_kmh || "0") + " km/h  car_speed=" + (d.speed_kmh || "0") + " km/h",
-        "ocr_title=\"" + (d.raw_title || "") + "\"",
-        "ocr_detail=\"" + (d.raw_detail || "") + "\""
-    ];
-    document.getElementById("yanDiagBox").innerText = lines.join("\n");
+    const diagBox = document.getElementById("yanDiagBox");
+    if (diagBox) {
+        const colors = ["-", "yellow", "blue", "green", "orange", "red", "white"];
+        const ic = colors[parseInt(d.icon_color || "0")] || "-";
+        const lines = [
+            "enabled=" + (d.enabled || "0") + "  carplay_vis=" + (d.carplay_vis || "0") + "  popup_vis=" + (d.popup_vis || "0") +
+                "  frames=" + (d.frames || "0") + " (" + (d.res || "-") + ")",
+            "active=" + (d.active || "0") + "  in_zone=" + (d.in_zone || "0") + "  cat=" + (d.category || "-") +
+                "  color=" + ic + "  dist=" + (d.dist_m || "0") + " m",
+            "opp_limit=" + (d.limit_kmh || "0") + " km/h  opp_len=" + (d.section_len_m || "0") + " m  opp_avg=" + (d.avg_kmh || "0") +
+                " km/h  map_sli=" + (d.sli_kmh || "0") + " km/h  car_speed=" + (d.speed_kmh || "0") + " km/h",
+            "ocr_title=\"" + (d.raw_title || "") + "\"",
+            "ocr_detail=\"" + (d.raw_detail || "") + "\""
+        ];
+        diagBox.innerText = lines.join("\n");
+    }
     const fts = parseInt(st.yanosik_frame || 0);
     if (fts > 0 && fts !== yan_last_frame_ts) {
         yan_last_frame_ts = fts;
@@ -182,12 +187,18 @@ document.querySelectorAll("#yanSimBtns [data-yan-sim]").forEach((b) => {
         Cluster_Send("yanosik_sim", { preset: b.getAttribute("data-yan-sim") });
     });
 });
-document.getElementById("yanGrabBtn").addEventListener("click", () => {
-    Cluster_Send("yanosik_grab");
-    setTimeout(Cluster_Ask, 700);
-    setTimeout(Cluster_Ask, 1600);
-});
-document.getElementById("yanBeepBtn").addEventListener("click", () => { Cluster_Send("yanosik_beep"); });
+const yanGrabBtn = document.getElementById("yanGrabBtn");
+if (yanGrabBtn) {
+    yanGrabBtn.addEventListener("click", () => {
+        Cluster_Send("yanosik_grab");
+        setTimeout(Cluster_Ask, 700);
+        setTimeout(Cluster_Ask, 1600);
+    });
+}
+const yanBeepBtn = document.getElementById("yanBeepBtn");
+if (yanBeepBtn) {
+    yanBeepBtn.addEventListener("click", () => { Cluster_Send("yanosik_beep"); });
+}
 document.addEventListener("visibilitychange", Cluster_Ask);
 cbDisplayDefault.push((e) => { cluster_active = false; });
 cbSocketOnOpen.push((event) => { if (cluster_active) Cluster_Ask(); });

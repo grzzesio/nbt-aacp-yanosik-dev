@@ -1513,67 +1513,108 @@ static void fill_prompt(short* o, unsigned frames)   /* only with the mix at ano
 
 static int car_source(void);
 
-static void yanosik_chime_push_tone(struct queue* q, int rate, double hz, int dur_ms, int amp)
+static int yanosik_chime_synth_tone(short* dst, int max_n, int rate, double hz, int dur_ms, int amp)
 {
     const double pi = 3.14159265358979323846;
-    const int n = rate * dur_ms / 1000;
-    const int fade = rate * 10 / 1000;
+    int n = (int)((long long)rate * dur_ms / 1000);
+    int fade = (int)((long long)rate * 10 / 1000);
+    double w, cw, sw, x = 1.0, y = 0.0;
     int i;
+    if (n <= 0 || max_n <= 0 || rate <= 0)
+        return 0;
+    if (n > max_n)
+        n = max_n;
+    if (fade > n / 2)
+        fade = n / 2;
+    w = 2.0 * pi * hz / (double)rate;
+    cw = cos(w);
+    sw = sin(w);
     for (i = 0; i < n; ++i) {
         double env = 1.0;
+        double nx;
         int s;
         if (fade > 0 && i < fade)
-            env = 0.5 * (1.0 - cos(pi * (double)i / (double)fade));
+            env = (double)i / (double)fade;
         else if (fade > 0 && n - 1 - i < fade)
-            env = 0.5 * (1.0 - cos(pi * (double)(n - 1 - i) / (double)fade));
-        s = (int)(amp * env * sin(2.0 * pi * hz * (double)i / (double)rate));
-        q_push(q, s, s);
+            env = (double)(n - 1 - i) / (double)fade;
+        s = (int)(amp * env * y);
+        if (s > 32767) s = 32767;
+        else if (s < -32768) s = -32768;
+        dst[i] = (short)s;
+        nx = x * cw - y * sw;
+        y = x * sw + y * cw;
+        x = nx;
     }
+    return n;
 }
 
 /* 2-tone Yanosik alert chime (880 Hz -> 1175 Hz) or urgent double-beep (1318 Hz x2 when file starts with '2')
- * queued into Q_PROMPT whenever /fs/ram3/nbt-aa-yanosik-beep appears */
+ * queued into Q_PROMPT whenever /fs/ram3/nbt-aa-yanosik-beep appears.
+ * Called from a single thread only (prompt_thread, or main_thread when no prompt output exists). */
 static void yanosik_chime_poll(long long now)
 {
     static long long next_poll;
+    static short pcm[20000];
+    char b[8];
     char kind = '1';
-    int i, lead, gap, tail, urgent;
+    int n, rate, lead, gap, tail, pos, i, urgent;
     if (now < next_poll)
         return;
     next_poll = now + 50;
-    {
-        char b[8];
-        const int n = file_read(YANOSIK_BEEP_REQ, b, sizeof(b) - 1);
-        if (n > 0)
-            kind = b[0];
-    }
+    n = file_read(YANOSIK_BEEP_REQ, b, sizeof(b) - 1);
+    if (n < 0)
+        return;
+    if (n > 0)
+        kind = b[0];
     if (unlink(YANOSIK_BEEP_REQ) != 0)
         return;
     if (g_calls || !g_q[Q_PROMPT].cap || RATE <= 0)
         return;
+    rate = RATE;
+    if (rate > 48000)
+        rate = 48000;
     urgent = (kind == '2');
-    lead = RATE * 60 / 1000;
-    gap = RATE * 45 / 1000;
-    tail = RATE * 40 / 1000;
-    pthread_mutex_lock(&g_m);
-    for (i = 0; i < lead; ++i)
-        q_push(&g_q[Q_PROMPT], 0, 0);
-    if (urgent) {
-        yanosik_chime_push_tone(&g_q[Q_PROMPT], RATE, 1318.51, 80, 8200);
-        for (i = 0; i < gap; ++i)
-            q_push(&g_q[Q_PROMPT], 0, 0);
-        yanosik_chime_push_tone(&g_q[Q_PROMPT], RATE, 1318.51, 80, 8200);
-    } else {
-        yanosik_chime_push_tone(&g_q[Q_PROMPT], RATE, 880.0, 100, 7500);
-        for (i = 0; i < gap; ++i)
-            q_push(&g_q[Q_PROMPT], 0, 0);
-        yanosik_chime_push_tone(&g_q[Q_PROMPT], RATE, 1174.66, 130, 7500);
+    lead = rate * 60 / 1000;
+    gap = rate * 45 / 1000;
+    tail = rate * 40 / 1000;
+    pos = 0;
+    if (lead > (int)(sizeof(pcm) / sizeof(pcm[0])) - pos)
+        lead = (int)(sizeof(pcm) / sizeof(pcm[0])) - pos;
+    if (lead > 0) {
+        memset(pcm + pos, 0, sizeof(short) * (size_t)lead);
+        pos += lead;
     }
-    for (i = 0; i < tail; ++i)
-        q_push(&g_q[Q_PROMPT], 0, 0);
+    if (urgent) {
+        pos += yanosik_chime_synth_tone(pcm + pos, (int)(sizeof(pcm) / sizeof(pcm[0])) - pos, rate, 1318.51, 80, 8200);
+        if (gap > (int)(sizeof(pcm) / sizeof(pcm[0])) - pos)
+            gap = (int)(sizeof(pcm) / sizeof(pcm[0])) - pos;
+        if (gap > 0) {
+            memset(pcm + pos, 0, sizeof(short) * (size_t)gap);
+            pos += gap;
+        }
+        pos += yanosik_chime_synth_tone(pcm + pos, (int)(sizeof(pcm) / sizeof(pcm[0])) - pos, rate, 1318.51, 80, 8200);
+    } else {
+        pos += yanosik_chime_synth_tone(pcm + pos, (int)(sizeof(pcm) / sizeof(pcm[0])) - pos, rate, 880.0, 100, 7500);
+        if (gap > (int)(sizeof(pcm) / sizeof(pcm[0])) - pos)
+            gap = (int)(sizeof(pcm) / sizeof(pcm[0])) - pos;
+        if (gap > 0) {
+            memset(pcm + pos, 0, sizeof(short) * (size_t)gap);
+            pos += gap;
+        }
+        pos += yanosik_chime_synth_tone(pcm + pos, (int)(sizeof(pcm) / sizeof(pcm[0])) - pos, rate, 1174.66, 130, 7500);
+    }
+    if (tail > (int)(sizeof(pcm) / sizeof(pcm[0])) - pos)
+        tail = (int)(sizeof(pcm) / sizeof(pcm[0])) - pos;
+    if (tail > 0) {
+        memset(pcm + pos, 0, sizeof(short) * (size_t)tail);
+        pos += tail;
+    }
+    pthread_mutex_lock(&g_m);
+    for (i = 0; i < pos; ++i)
+        q_push(&g_q[Q_PROMPT], pcm[i], pcm[i]);
     g_q[Q_PROMPT].last_in = now;
     pthread_mutex_unlock(&g_m);
-    say("audio: yanosik %s chime queued (%d Hz)", urgent ? "urgent" : "alert", RATE);
+    say("audio: yanosik %s chime queued (%d Hz, %d frames)", urgent ? "urgent" : "alert", rate, pos);
 }
 
 /* input_multich_0 is shared with Music Collection (HDD) / CD / USB and io-amp only plays the first client to open it.
@@ -1596,13 +1637,15 @@ static int main_wanted(void)
 static void* main_thread(void* arg)
 {
     long long next = ms_now() + 30000, next_want = 0, retry_open = 0;
+    const long long chime_after = ms_now() + 250;
     void (*fill)(short*, unsigned) = g_main.multich ? fill_multi : mix_main;
     static short discard[2 * 960];   /* 20 ms at 48 kHz, the highest mix rate */
     (void)arg;
     raise_priority();
     while (!g_audio_stop) {
         const long long now = ms_now();
-        yanosik_chime_poll(now);
+        if (!g_prompt_on && now >= chime_after)
+            yanosik_chime_poll(now);
         if (g_main.multich && now >= next_want) {
             const int want = main_wanted();
             next_want = now + 20;
