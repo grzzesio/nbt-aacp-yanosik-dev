@@ -60,6 +60,19 @@ static void test_text_and_catalog(void)
     check(yan_detail_read_speed_limit("300 m") == 0,
           "standard distance row has no speed limit");
 
+    check(yan_detail_read_section_length_m("Ograniczenie: 120 km/h D\xC5\x82" "ugo\xC5\x9B\xC4\x87" ": 3,2 km") == 3200,
+          "section_control length 3,2 km UTF-8");
+    check(yan_detail_read_section_length_m("0graniczenieI 120 kmfhDIugodI 3,,,") == 3000,
+          "section_control length 3 km OCR 720p ellipsis");
+    check(yan_detail_read_section_length_m("Ograniczeniel 120 kmfhDlugodl 3,,,") == 3000,
+          "section_control length 3 km OCR 480p ellipsis");
+    check(yan_detail_read_section_length_m("Ograniczeniel 7O kmfh Dlugodl 85O m") == 850,
+          "section_control length 850 m OCR");
+    check(yan_detail_read_section_length_m("Ograniczenie: 90 km/h Dlugosc: 0,8 km") == 800,
+          "section_control length 0,8 km");
+    check(yan_detail_read_section_length_m("Ograniczenie: 120 km/h") == 0,
+          "section_control without length -> 0");
+
     check(strcmp(yan_label_pl("section_control"), "Pomiar odcinkowy") == 0, "label PL section_control");
     check(strcmp(yan_label_pl("unknown_xyz"), "Ostrze\xC5\xBC" "enie") == 0, "label PL fallback other");
 }
@@ -169,6 +182,39 @@ static void test_debounce_and_dead_reckoning(void)
     check(st.active == 1 && st.active_limit_kmh == 120, "active with preserved section limit 120");
     yan_state_tick(&st, 0, 72.0, 2000);
     check(st.active == 0 && st.active_limit_kmh == 0, "disconnect clears alert and limit immediately");
+
+    /* OPP ("W strefie OPP") section countdown + average speed integration test */
+    yan_state_reset(&st);
+    memset(&r, 0, sizeof(r));
+    r.valid = 1;
+    r.layout = 2;
+    snprintf(r.category, sizeof(r.category), "section_control");
+    r.dist_m = 200;
+    r.limit_kmh = 120;
+    r.section_len_m = 1000;
+    r.icon_color = YAN_COLOR_YELLOW;
+    yan_state_feed(&st, &r, 1, 1, 108.0, 1000);
+    yan_state_feed(&st, &r, 1, 1, 108.0, 1500);
+    check(st.active == 1 && !st.in_zone && yan_active_dist_m(&st) == 200 && st.active_section_len_m == 1000,
+          "OPP pre-zone starts at 200 m with 1000 m section length");
+    /* 108 km/h = 30 m/s -> 4 s = 120 m, 4 s = 120 m -> crosses 0 m into OPP zone */
+    yan_state_feed(&st, &empty, 1, 1, 108.0, 5500);
+    check(st.active == 1 && !st.in_zone && yan_active_dist_m(&st) == 100, "OPP pre-zone 100 m");
+    yan_state_tick(&st, 1, 108.0, 9500);
+    check(st.active == 1 && st.in_zone == 1 && yan_active_dist_m(&st) == 1000,
+          "OPP transitions into zone at 1000 m remaining");
+    /* Drive 5 s at 108 km/h (150 m) then 5 s at 126 km/h (175 m): avg = 117 km/h, 325 m driven -> 700 m quantized */
+    yan_state_tick(&st, 1, 108.0, 14500);
+    yan_state_tick(&st, 1, 126.0, 19500);
+    char lbl[64];
+    yan_active_label(&st, lbl, sizeof(lbl));
+    check(st.in_zone == 1 && st.zone_avg_kmh == 117 && yan_active_dist_m(&st) == 700 &&
+          strcmp(lbl, "OPP \xC5\x9B" "r. 117") == 0,
+          "OPP in-zone average speed 117 km/h and label");
+    /* Finish remaining 675 m: 5 ticks of 5 s at 108 km/h (150 m each = 750 m) */
+    for (int k = 1; k <= 5; ++k)
+        yan_state_tick(&st, 1, 108.0, 19500 + k * 5000);
+    check(st.active == 0 && st.in_zone == 0, "OPP zone finishes and clears at exit gantry");
 }
 
 static int run_yuv_probe(const char* path, int w, int h)
@@ -195,8 +241,8 @@ static int run_yuv_probe(const char* path, int w, int h)
     const int cp = yan_carplay_visible_yuv(yp, w, up, vp, w / 2, w, h);
     struct yan_popup_reading r;
     yan_read_popup_yuv(yp, w, up, vp, w / 2, w, h, &r);
-    printf("cp=%d valid=%d night=%d layout=%d color=%d cat=%s dist=%d limit=%d title=\"%s\" detail=\"%s\"\n",
-           cp, r.valid, r.night, r.layout, r.icon_color, r.category, r.dist_m, r.limit_kmh, r.title_raw, r.detail_raw);
+    printf("cp=%d valid=%d night=%d layout=%d color=%d cat=%s dist=%d limit=%d len=%d title=\"%s\" detail=\"%s\"\n",
+           cp, r.valid, r.night, r.layout, r.icon_color, r.category, r.dist_m, r.limit_kmh, r.section_len_m, r.title_raw, r.detail_raw);
     free(buf);
     return 0;
 }

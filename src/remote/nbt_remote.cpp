@@ -1700,6 +1700,12 @@ void request(Conn* c, const web::Request& r) {
         if (r.path == "/download") download(c, path);
         else if (path.empty()) respondError(c, 400, "Bad Request");
         else jobStart(c, Job::kFolder, path);
+    } else if (r.path == "/yanosik-frame.bmp") {
+        Str bmp;
+        if (readFile(RAM3 "nbt-aa-yanosik-frame.bmp", &bmp))
+            respond(c, 200, "OK", "image/bmp", bmp, "Cache-Control: no-store\r\n");
+        else
+            respondError(c, 404, "Not Found");
     } else if (r.path == "/stream/" + g_conf.stream) {
         if (g_seq && nowMs() - g_imageAt < (long long)(1000 / g_conf.fps)) respondPicture(c);
         else { c->waits = true; g_plan.soon(); }
@@ -1837,6 +1843,12 @@ void routeState(Conn* c) {
 #define CLUSTER_DEMO RAM3 "nbt-cluster-demo"
 #define CLUSTER_LAYOUT RAM3 "nbt-cluster-layout"
 #define CLUSTER_TUNE RT_DIR "/cluster-6wa-tune"
+#define YANOSIK_DIAG RAM3 "nbt-aa-yanosik-diag"
+#define YANOSIK_ALERT RAM3 "nbt-aa-yanosik"
+#define YANOSIK_SIM RAM3 "nbt-aa-yanosik-sim"
+#define YANOSIK_BEEP RAM3 "nbt-aa-yanosik-beep"
+#define YANOSIK_GRAB_REQ RAM3 "nbt-aa-yanosik-grab-req"
+#define YANOSIK_FRAME RAM3 "nbt-aa-yanosik-frame.bmp"
 // a file of key=value lines as a JSON object of strings
 Str keyValues(const Str& text) {
     Str out = "{";
@@ -1853,10 +1865,42 @@ Str keyValues(const Str& text) {
     return out + "}";
 }
 void clusterState(Conn* c) {
-    Str demo, layout;
+    Str demo, layout, ydiag, yalert, ysim;
     readFile(CLUSTER_DEMO, &demo);
     readFile(CLUSTER_LAYOUT, &layout);
-    wsSend(c, "cluster_state", "{\"demo\":" + keyValues(demo) + ",\"layout\":" + keyValues(layout) + "}");
+    readFile(YANOSIK_DIAG, &ydiag);
+    readFile(YANOSIK_ALERT, &yalert);
+    readFile(YANOSIK_SIM, &ysim);
+    struct stat fst;
+    const long long frameTs = stat(YANOSIK_FRAME, &fst) == 0 ? (long long)fst.st_mtime : 0;
+    wsSend(c, "cluster_state", "{\"demo\":" + keyValues(demo) + ",\"layout\":" + keyValues(layout) +
+           ",\"yanosik\":" + keyValues(ydiag) + ",\"yanosik_alert\":" + keyValues(yalert) +
+           ",\"yanosik_sim\":" + keyValues(ysim) + ",\"yanosik_frame\":" + num(frameTs) + "}");
+}
+void yanosikSim(const Map& a) {
+    const Str preset = a.count("preset") ? a.find("preset")->second : Str("off");
+    const char* body = 0;
+    if (preset == "camera")
+        body = "active=1\ncategory=speed_camera\nlabel=Fotoradar\ndist_m=650\ncolor=1\nlimit=70\nin_zone=0\navg_kmh=0\npreset=camera\n";
+    else if (preset == "opp")
+        body = "active=1\ncategory=section_control\nlabel=Pomiar odcinkowy\ndist_m=1100\ncolor=1\nlimit=120\nin_zone=0\navg_kmh=0\npreset=opp\n";
+    else if (preset == "opp_zone")
+        body = "active=1\ncategory=section_control\nlabel=OPP \xC5\x9B" "r. 114\ndist_m=2400\ncolor=1\nlimit=120\nin_zone=1\navg_kmh=114\npreset=opp_zone\n";
+    else if (preset == "opp_over")
+        body = "active=1\ncategory=section_control\nlabel=OPP \xC5\x9B" "r. 126\ndist_m=1500\ncolor=1\nlimit=120\nin_zone=1\navg_kmh=126\npreset=opp_over\n";
+    else if (preset == "police")
+        body = "active=1\ncategory=speed_check\nlabel=Kontrola\ndist_m=250\ncolor=2\nlimit=50\nin_zone=0\navg_kmh=0\npreset=police\n";
+    else if (preset == "unmarked")
+        body = "active=1\ncategory=unmarked_police\nlabel=Nieoznakowani\ndist_m=1400\ncolor=6\nlimit=0\nin_zone=0\navg_kmh=0\npreset=unmarked\n";
+    if (!body) {
+        unlink(YANOSIK_SIM);
+        say("yanosik: parked simulation off");
+        return;
+    }
+    if (!writeFile(YANOSIK_SIM, body)) say("yanosik: simulation NOT written");
+    else say("yanosik: simulation preset %s", preset.c_str());
+    if (access((settings::g_top + Str(RT_DIR "/yanosik-beep")).c_str(), F_OK) == 0)
+        touch(YANOSIK_BEEP);
 }
 // a number from the page within its bounds, as text
 Str clamped(const Str& v, double lo, double hi) {
@@ -1958,6 +2002,15 @@ void message(Conn* c, const Str& text) {
     } else if (m["action"] == "cluster_revert") {   // the built-in layout again: nbt_cluster's own values
         unlink((settings::g_top + Str(CLUSTER_TUNE)).c_str());
         say("cluster: layout back to the built-in values");
+    } else if (m["action"] == "yanosik_sim") {
+        yanosikSim(a);
+        clusterState(c);
+    } else if (m["action"] == "yanosik_grab") {
+        touch(YANOSIK_GRAB_REQ);
+        say("yanosik: CarPlay frame capture requested");
+    } else if (m["action"] == "yanosik_beep") {
+        touch(YANOSIK_BEEP);
+        say("yanosik: test chime requested");
     } else if (m["action"] == "route_stop") {
         unlink(ROUTE_FILE);
         say("route simulation: stopped from the page");

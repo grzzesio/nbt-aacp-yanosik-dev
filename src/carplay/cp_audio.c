@@ -55,6 +55,7 @@ static int g_rate = 48000;
 #define PROMPT_REQUEST "/fs/ram3/nbt-aa-prompt"
 #define PROMPT_READY "/fs/ram3/nbt-aa-prompt-ready"
 #define PROMPT_MUTE_FILE "/var/opt/hmi/data/rw/NbtAndroidAutoRT/prompts-mute"
+#define YANOSIK_BEEP_REQ "/fs/ram3/nbt-aa-yanosik-beep"
 
 int a2i_load(struct a2i* a)
 {
@@ -1512,6 +1513,53 @@ static void fill_prompt(short* o, unsigned frames)   /* only with the mix at ano
 
 static int car_source(void);
 
+static void yanosik_chime_push_tone(struct queue* q, int rate, double hz, int dur_ms, int amp)
+{
+    const double pi = 3.14159265358979323846;
+    const int n = rate * dur_ms / 1000;
+    const int fade = rate * 10 / 1000;
+    int i;
+    for (i = 0; i < n; ++i) {
+        double env = 1.0;
+        int s;
+        if (fade > 0 && i < fade)
+            env = 0.5 * (1.0 - cos(pi * (double)i / (double)fade));
+        else if (fade > 0 && n - 1 - i < fade)
+            env = 0.5 * (1.0 - cos(pi * (double)(n - 1 - i) / (double)fade));
+        s = (int)(amp * env * sin(2.0 * pi * hz * (double)i / (double)rate));
+        q_push(q, s, s);
+    }
+}
+
+/* 2-tone Yanosik alert chime (880 Hz -> 1175 Hz) queued into Q_PROMPT whenever /fs/ram3/nbt-aa-yanosik-beep appears */
+static void yanosik_chime_poll(long long now)
+{
+    static long long next_poll;
+    int i, lead, gap, tail;
+    if (now < next_poll)
+        return;
+    next_poll = now + 50;
+    if (unlink(YANOSIK_BEEP_REQ) != 0)
+        return;
+    if (g_calls || !g_q[Q_PROMPT].cap || RATE <= 0)
+        return;
+    lead = RATE * 60 / 1000;
+    gap = RATE * 45 / 1000;
+    tail = RATE * 40 / 1000;
+    pthread_mutex_lock(&g_m);
+    for (i = 0; i < lead; ++i)
+        q_push(&g_q[Q_PROMPT], 0, 0);
+    yanosik_chime_push_tone(&g_q[Q_PROMPT], RATE, 880.0, 100, 7500);
+    for (i = 0; i < gap; ++i)
+        q_push(&g_q[Q_PROMPT], 0, 0);
+    yanosik_chime_push_tone(&g_q[Q_PROMPT], RATE, 1174.66, 130, 7500);
+    for (i = 0; i < tail; ++i)
+        q_push(&g_q[Q_PROMPT], 0, 0);
+    g_q[Q_PROMPT].last_in = now;
+    pthread_mutex_unlock(&g_m);
+    say("audio: yanosik alert chime queued (%d Hz)", RATE);
+}
+
 /* input_multich_0 is shared with Music Collection (HDD) / CD / USB and io-amp only plays the first client to open it.
  * Keep it open only while f3 is active or nbt_knob is switching to f3 (OUT_WANT_FLAG), so HDD playback is never muted. */
 static int main_wanted(void)
@@ -1538,6 +1586,7 @@ static void* main_thread(void* arg)
     raise_priority();
     while (!g_audio_stop) {
         const long long now = ms_now();
+        yanosik_chime_poll(now);
         if (g_main.multich && now >= next_want) {
             const int want = main_wanted();
             next_want = now + 20;
@@ -1607,6 +1656,7 @@ static void* prompt_thread(void* arg)
     raise_priority();
     while (!g_audio_stop) {
         const long long now = ms_now();
+        yanosik_chime_poll(now);
         if (now >= next) {
             int src, ours, pending, want;
             next = now + 50;

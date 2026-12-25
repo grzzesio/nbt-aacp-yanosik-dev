@@ -95,5 +95,41 @@
             <div id="clusterSliders"></div>
             <button class="btn btn-outline-danger mt-2" id="clusterRevert"><i class="fas fa-undo"></i>&nbsp;[[Revert to defaults]]</button>
         </div>
+        <div class="col-12">
+            <hr class="my-2">
+            <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-1">
+                <div class="fw-bold">[[Yanosik (CarPlay) — diagnostics &amp; parked simulator]] <span class="badge bg-secondary ms-1" id="yanStatusBadge">[[Idle]]</span></div>
+                <div class="d-flex flex-wrap gap-1">
+                    <button class="btn btn-sm btn-outline-primary" id="yanGrabBtn"><i class="fas fa-camera"></i>&nbsp;[[Capture CarPlay frame]]</button>
+                    <button class="btn btn-sm btn-outline-secondary" id="yanBeepBtn"><i class="fas fa-volume-up"></i>&nbsp;[[Test chime]]</button>
+                </div>
+            </div>
+            <div class="small text-secondary mb-2">[[Test Yanosik alerts directly on the real cluster / HUD while parked (keeps phone guidance mode above on "The phone's guidance"), inspect live CarPlay OCR &amp; SLI detection, or capture a CarPlay frame.]]</div>
+            <div class="row g-3">
+                <div class="col-12 col-lg-6">
+                    <div class="small fw-semibold mb-1">[[Parked cluster / HUD presets]]</div>
+                    <div class="d-flex flex-wrap gap-1 mb-2" id="yanSimBtns">
+                        <button class="btn btn-sm btn-outline-warning" data-yan-sim="camera">Fotoradar 650 m (70)</button>
+                        <button class="btn btn-sm btn-outline-warning" data-yan-sim="opp">OPP 1.1 km (120)</button>
+                        <button class="btn btn-sm btn-outline-success" data-yan-sim="opp_zone">W strefie OPP (śr. 114 / 120)</button>
+                        <button class="btn btn-sm btn-outline-danger" data-yan-sim="opp_over">W strefie OPP! (śr. 126 / 120)</button>
+                        <button class="btn btn-sm btn-outline-info" data-yan-sim="police">Kontrola 250 m (50)</button>
+                        <button class="btn btn-sm btn-outline-secondary" data-yan-sim="unmarked">Nieoznakowani 1.4 km</button>
+                        <button class="btn btn-sm btn-outline-dark" data-yan-sim="off">[[Clear]]</button>
+                    </div>
+                    <div class="border rounded p-2 small font-monospace bg-body-tertiary" id="yanDiagBox">[[Waiting for decoder telemetry...]]</div>
+                </div>
+                <div class="col-12 col-lg-6">
+                    <div class="d-flex justify-content-between align-items-center mb-1">
+                        <span class="small fw-semibold">[[Captured CarPlay frame]]</span>
+                        <a class="small d-none" id="yanFrameLink" href="/yanosik-frame.bmp" download="yanosik-carplay.bmp">[[Download BMP]]</a>
+                    </div>
+                    <div class="border rounded p-2 text-center bg-body-tertiary">
+                        <div class="small text-secondary" id="yanFrameEmpty">[[No frame captured yet. Click "Capture CarPlay frame" during an active CarPlay session.]]</div>
+                        <img id="yanFrameImg" class="img-fluid rounded d-none" alt="CarPlay frame">
+                    </div>
+                </div>
+            </div>
+        </div>
     </div>
 </div>

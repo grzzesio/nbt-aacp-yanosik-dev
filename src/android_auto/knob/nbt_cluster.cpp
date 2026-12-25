@@ -237,7 +237,11 @@ void readDemo() {
 const char* const kSpeedFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.speedlimit";
 const char* const kSpeedFile = "/fs/ram3/nbt-aa-speedlimit";
 const char* const kYanosikFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.yanosik";
+const char* const kYanosikModeFile = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/yanosik-mode";
+const char* const kOverspeedFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/overspeed-alert";
 const char* const kYanosikFile = "/fs/ram3/nbt-aa-yanosik";
+const char* const kYanosikSimFile = "/fs/ram3/nbt-aa-yanosik-sim";
+const char* const kTripCdsFile = "/fs/ram3/nbt-aa-trip";
 const long long kYanosikNavYieldM = 500;
 // A 6WA whose HUD shows the cluster's own 05/06 (BainHAMMER's F34, mmsa-tech's F25 X3, discussions 67 / 69): with iDrive's
 // HUD navigation on, BMW draws its arrow there at HUD size (F34 trace: the cluster's arrow x 0.59, x 43..75, y 23..68).
@@ -1019,14 +1023,59 @@ void readSpeed(Nav& n) {
     fclose(f);
     if (n.speedLimit < 5 || n.speedLimit > 160) n.speedLimit = 0;
 }
-struct YanosikAlert { int active, color, limit; long long dist_m; long mtime; std::string label; };
-bool readYanosik(YanosikAlert& y) {
-    if (access(kYanosikFlag, F_OK) != 0) return false;
+enum { kYanModeSmart = 0, kYanModeIcon = 1, kYanModeAlways = 2 };
+int yanosikMode() {
+    static long long seen = -2; static int mode = kYanModeSmart;
     struct stat st;
-    if (stat(kYanosikFile, &st) != 0 || time(0) - (long)st.st_mtime > 12) return false;
-    FILE* f = fopen(kYanosikFile, "r");
+    const long long key = stat(kYanosikModeFile, &st) == 0 ? (long long)st.st_mtime * 4096 + (st.st_size & 4095) : -1;
+    if (key == seen) return mode;
+    seen = key; mode = kYanModeSmart;
+    if (FILE* f = key >= 0 ? fopen(kYanosikModeFile, "r") : 0) {
+        char w[16] = "";
+        if (fscanf(f, "%15s", w) != 1) w[0] = 0;
+        fclose(f);
+        mode = !strcmp(w, "icon") ? kYanModeIcon : !strcmp(w, "always") ? kYanModeAlways : kYanModeSmart;
+    }
+    return mode;
+}
+double readTripSpeedKmh() {
+    struct stat st;
+    if (stat(kTripCdsFile, &st) != 0 || time(0) - (long)st.st_mtime > 10) return 0.0;
+    FILE* f = fopen(kTripCdsFile, "r");
+    if (!f) return 0.0;
+    char buf[2048];
+    const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = 0;
+    for (const char* line = buf; line && *line; line = strchr(line, '\n') ? strchr(line, '\n') + 1 : 0) {
+        if (strncmp(line, "driving.speedActual ", 20) != 0) continue;
+        const char* end = strchr(line, '\n');
+        const char* p = strstr(line, "\"speedActual\":");
+        double v = 0.0;
+        if (p && (!end || p < end) && sscanf(p + 14, "%lf", &v) == 1 && v >= 0.0) return v;
+        break;
+    }
+    return 0.0;
+}
+struct YanosikAlert { int active, color, limit, in_zone, avg_kmh; long long dist_m; long mtime; std::string label; };
+bool readYanosik(YanosikAlert& y, bool& fromSim) {
+    fromSim = false;
+    struct stat st;
+    const char* path = 0;
+    if (stat(kYanosikSimFile, &st) == 0) {
+        path = kYanosikSimFile;
+        fromSim = true;
+    } else {
+        if (access(kYanosikFlag, F_OK) != 0) return false;
+        if (stat(kYanosikFile, &st) != 0 || time(0) - (long)st.st_mtime > 12) return false;
+        path = kYanosikFile;
+    }
+    FILE* f = fopen(path, "r");
     if (!f) return false;
-    y = YanosikAlert(); y.active = 0; y.color = 0; y.limit = 0; y.dist_m = -1; y.mtime = (long)st.st_mtime;
+    y = YanosikAlert();
+    y.active = y.color = y.limit = y.in_zone = y.avg_kmh = 0;
+    y.dist_m = -1;
+    y.mtime = fromSim ? (long)time(0) : (long)st.st_mtime;
     char line[128];
     while (fgets(line, sizeof(line), f)) {
         size_t l = strlen(line);
@@ -1036,6 +1085,8 @@ bool readYanosik(YanosikAlert& y) {
         else if (!strncmp(line, "dist_m=", 7)) y.dist_m = atoll(line + 7);
         else if (!strncmp(line, "color=", 6)) y.color = atoi(line + 6);
         else if (!strncmp(line, "limit=", 6)) y.limit = atoi(line + 6);
+        else if (!strncmp(line, "in_zone=", 8)) y.in_zone = atoi(line + 8);
+        else if (!strncmp(line, "avg_kmh=", 8)) y.avg_kmh = atoi(line + 8);
     }
     fclose(f);
     if (y.limit < 5 || y.limit > 160) y.limit = 0;
@@ -2122,18 +2173,25 @@ int main(int argc, char** argv) {
             n.road = ((t - t0) / 20000) % 2 ? "B 40 Fulda" : "A 66 Frankfurt";   // shield changes every 20 s
             n.lanes = "1o,1o,3h,3h"; n.speedLimit = 50;
         } else haveNav = readNav(n);
-        bool yanosikAlert = false;
+        bool yanosikAlert = false, yanosikSim = false;
         int yanosikPopupLimit = 0;
+        const double tripSpeedKmh = (!demo && !liveDemo) ? readTripSpeedKmh() : 0.0;
         const bool yanosikEnabled = !demo && !liveDemo && access(kYanosikFlag, F_OK) == 0;
         if (!demo && !liveDemo) {
             const bool navActive = haveNav && time(0) - n.mtime < 15 && (n.status == 1 || n.status == 3);
             YanosikAlert y;
-            if (readYanosik(y)) {
-                yanosikAlert = true;
+            if (readYanosik(y, yanosikSim)) {
+                const bool alertOn = y.in_zone
+                    ? (y.limit > 0 && (y.avg_kmh > y.limit || tripSpeedKmh > (double)y.limit + 5.0))
+                    : true;
+                yanosikAlert = alertOn;
                 yanosikPopupLimit = y.limit;
+                const int ymode = yanosikMode();
                 const bool navNear = navActive && n.dist >= 0 && n.dist <= kYanosikNavYieldM;
-                if (!navActive || !navNear) {
-                    /* Variant B: no active nav or next turn > 500 m -> full Yanosik alert */
+                const bool fullAlert = (ymode == kYanModeAlways) ||
+                                       (ymode == kYanModeSmart && (!navActive || !navNear));
+                if (fullAlert) {
+                    /* Full Yanosik alert (Smart >500 m / no route, or Always alert) */
                     n = Nav(); haveNav = true; n.mtime = y.mtime;
                     n.status = 1; n.type = -1; n.type2 = -1; n.hasAngle = false; n.angle = 0;
                     n.road = y.label;
@@ -2148,11 +2206,18 @@ int main(int argc, char** argv) {
                     }
                     n.distText = d;
                     n.speedLimit = y.limit;
-                    n.alert = true;
-                } else {
-                    /* Variant B: near nav turn (<= 500 m) -> keep turn arrow, show Yanosik alert badge (+ section limit) */
+                    n.alert = alertOn;
+                } else if (navActive) {
+                    /* Icon-only mode (A), or Smart yielding to near turn (<= 500 m): keep turn arrow */
                     if (y.limit > 0) n.speedLimit = y.limit;
-                    n.alert = true;
+                    if (alertOn) n.alert = true;
+                } else {
+                    /* Icon-only mode (A) without an active route: show warning badge (+ speed limit) alone */
+                    n = Nav(); haveNav = true; n.mtime = y.mtime;
+                    n.status = 1; n.type = -1; n.type2 = -1; n.dist = -1;
+                    n.hasAngle = false; n.angle = 0;
+                    n.speedLimit = y.limit;
+                    n.alert = alertOn;
                 }
             } else if (!navActive && yanosikEnabled && speedWhere() != kSpeedOff) {
                 /* Standalone Yanosik driving without a route: show the live map speed limit sign alone */
@@ -2172,7 +2237,8 @@ int main(int argc, char** argv) {
         const bool fresh = haveNav && time(0) - n.mtime < 15;   // the phone updates the position about every second while it guides
         const bool bmw = t < g_bmwUntil;
         if (g_bmwResults != lastBmw) { if (!bmw || shown) printf("[cluster] iDrive navigation draws: yielding\n"); lastBmw = g_bmwResults; }
-        const bool want = !bmw && fresh && (n.status == 1 || n.status == 3) && (demo || liveDemo || aaRunning()) &&
+        const bool want = !bmw && fresh && (n.status == 1 || n.status == 3) &&
+                          (demo || liveDemo || yanosikSim || aaRunning()) &&
                           access(kNavOff, F_OK) != 0;
         // the MOST network went away and came back (ignition off, engine start; the head unit stays on): the KOMBI hides
         // every area and empties it then (16E6 0x801709CC) and waits for its navigation to draw anew: everything drawn
@@ -2309,10 +2375,16 @@ int main(int argc, char** argv) {
             const long long ang = n.hasAngle ? n.angle : -999;
             const int where = speedWhere();
             const int limitWhere = yanosikPopupLimit > 0 ? (where ? where : kSpeedBoth) : where;
-            const int alertWhere = yanosikAlert ? kSpeedBoth : where;
-            if (where && n.status == 1 && (n.screen || yanosikEnabled) && !demo && !liveDemo) readSpeed(n);
+            if (where && n.status == 1 && (n.screen || yanosikEnabled || yanosikSim) && !demo && !liveDemo) readSpeed(n);
             if (yanosikPopupLimit > 0) n.speedLimit = yanosikPopupLimit;
             if (yanosikAlert) n.alert = true;
+            bool overspeedAlert = false;
+            if (!demo && !liveDemo && limitWhere != kSpeedOff && n.speedLimit > 0 &&
+                access(kOverspeedFlag, F_OK) == 0 && tripSpeedKmh >= (double)(n.speedLimit + 10)) {
+                n.alert = true;
+                overspeedAlert = true;
+            }
+            const int alertWhere = (yanosikAlert || overspeedAlert) ? (where ? where : kSpeedBoth) : where;
             // with BMW's shapes, BMW's view of the manoeuvre (gv_shapes.hpp): its phase by the distance, the view by it
             int btype; unsigned bout;
             gv::fromAa(big, n.hasAngle, n.angle, btype, bout);
