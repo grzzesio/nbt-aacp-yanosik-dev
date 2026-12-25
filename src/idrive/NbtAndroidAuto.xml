@@ -119,7 +119,9 @@
       <raAction id="4182"/>
       <raAction id="4189"/>
       <combinedAction id="4184"><actions><raAction id="4185"/><hmiAction id="4186" target="79"/></actions></combinedAction>
-      <raAction id="4414"/>
+      <raAction id="4202"/>
+      <raAction id="4209"/>
+      <combinedAction id="4204"><actions><raAction id="4205"/><hmiAction id="4206" target="90"/></actions></combinedAction>
       <raAction id="4417"/>
       <raAction id="3001"/>
       <hmiAction id="3101" target="61"/>
@@ -283,7 +285,9 @@
       <raListModel id="4181" modelType="Language"/>
       <raListModel id="4188" modelType="Choice"/>
       <textIdModel id="6075" textId="304" preinst="false"/>
-      <raBoolModel id="4415"/>
+      <raListModel id="4201" modelType="Language"/>
+      <raListModel id="4208" modelType="Choice"/>
+      <textIdModel id="6076" textId="305" preinst="false"/>
       <raBoolModel id="4418"/>
       <raBoolModel id="3002"/>
       <textIdModel id="6069" textId="299" preinst="false"/>
@@ -314,6 +318,7 @@
       <actionEvent id="4063" action="4064"/>
       <actionEvent id="4163" action="4164"/>
       <actionEvent id="4183" action="4184"/>
+      <actionEvent id="4203" action="4204"/>
       <!-- "Manage Bluetooth devices": ten of them, used in turn (a focus event is refused from its 11th use on) -->
       <focusEvent id="4440" targetModel="4435"/>
       <focusEvent id="4441" targetModel="4435"/>
@@ -520,9 +525,9 @@
           <checkbox id="4410" action="4411" model="4412" text="Show Yanosik alerts"/>
           <!-- yanosik-mode: smart (500 m, default) / icon / always -->
           <list id="4180" model="4181" action="4182"/>
-          <!-- overspeed-alert: lights warning triangle in cluster / HUD when speed >= limit + 10 km/h -->
-          <checkbox id="4413" action="4414" model="4415" text="Warn when exceeding speed limit (+10 km/h)"/>
-          <!-- yanosik-beep: 2-tone audio chime on new Yanosik alert -->
+          <!-- overspeed-alert: off / +5 / +10 / +15 km/h warning in cluster / HUD (+ urgent chime) -->
+          <list id="4200" model="4201" action="4202"/>
+          <!-- yanosik-beep: 2-tone audio chime on new Yanosik alert and OPP/overspeed warning -->
           <checkbox id="4416" action="4417" model="4418" text="Sound chime on Yanosik alert"/>
           <checkbox id="4409" action="1115" model="1116" text="Mute audio when announcing navigation"/>
           <!-- car-gps-on, after a reboot -->
@@ -534,6 +539,11 @@
       <hmiState id="79" parentId="58" textModel="6075" text="Yanosik mode">
         <components>
           <list id="4187" model="4188" action="4189"/>
+        </components>
+      </hmiState>
+      <hmiState id="90" parentId="58" textModel="6076" text="Overspeed warning">
+        <components>
+          <list id="4207" model="4208" action="4209"/>
         </components>
       </hmiState>
       <!-- System -->

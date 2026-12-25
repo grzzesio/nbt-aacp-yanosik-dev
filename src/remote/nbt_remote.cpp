@@ -1885,11 +1885,13 @@ void yanosikSim(const Map& a) {
     else if (preset == "opp")
         body = "active=1\ncategory=section_control\nlabel=Pomiar odcinkowy\ndist_m=1100\ncolor=1\nlimit=120\nin_zone=0\navg_kmh=0\npreset=opp\n";
     else if (preset == "opp_zone")
-        body = "active=1\ncategory=section_control\nlabel=OPP \xC5\x9B" "r. 114\ndist_m=2400\ncolor=1\nlimit=120\nin_zone=1\navg_kmh=114\npreset=opp_zone\n";
+        body = "active=1\ncategory=section_control\nlabel=OPP \xC5\x9B" "r. 114\ndist_m=2400\ncolor=1\nlimit=120\nin_zone=1\navg_kmh=114\nsection_len_m=3000\npreset=opp_zone\n";
     else if (preset == "opp_over")
-        body = "active=1\ncategory=section_control\nlabel=OPP \xC5\x9B" "r. 126\ndist_m=1500\ncolor=1\nlimit=120\nin_zone=1\navg_kmh=126\npreset=opp_over\n";
+        body = "active=1\ncategory=section_control\nlabel=OPP \xC5\x9B" "r. 126\ndist_m=1500\ncolor=1\nlimit=120\nin_zone=1\navg_kmh=126\nsection_len_m=3000\npreset=opp_over\n";
     else if (preset == "police")
         body = "active=1\ncategory=speed_check\nlabel=Kontrola\ndist_m=250\ncolor=2\nlimit=50\nin_zone=0\navg_kmh=0\npreset=police\n";
+    else if (preset == "roadworks")
+        body = "active=1\ncategory=roadworks\nlabel=Roboty drogowe\ndist_m=400\ncolor=4\nlimit=50\nin_zone=0\navg_kmh=0\npreset=roadworks\n";
     else if (preset == "unmarked")
         body = "active=1\ncategory=unmarked_police\nlabel=Nieoznakowani\ndist_m=1400\ncolor=6\nlimit=0\nin_zone=0\navg_kmh=0\npreset=unmarked\n";
     if (!body) {

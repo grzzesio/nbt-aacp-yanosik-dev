@@ -742,16 +742,19 @@ static void testMenu() {
     // "Clicking the BMW app should": bmw-app, none for BACK
     check("BMW app", menu::act(4169, 1, false, 'a') == menu::kDone && theFile(pkg + "/bmw-app") == "menu\n" && menu::act(4169, 2, false, 'a') == menu::kDone && theFile(pkg + "/bmw-app") == "fav8\n" &&
                      menu::act(4169, 3, false, 'a') == menu::kDone && theFile(pkg + "/bmw-app") == "none\n" && menu::act(4169, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/bmw-app"));
-    // Yanosik options: alerts, display mode (smart / icon / always), overspeed (+10 km/h), and audio chime
+    // Yanosik options: alerts, display mode (smart / icon / always), overspeed (+5/+10/+15), and audio chime
     check("Yanosik settings", menu::act(4411, 1, false, 'a') == menu::kDone && Has::f(pkg + "/decoder.yanosik") &&
-                              menu::act(4414, 1, false, 'a') == menu::kDone && Has::f(pkg + "/overspeed-alert") &&
                               menu::act(4417, 1, false, 'a') == menu::kDone && Has::f(pkg + "/yanosik-beep") &&
                               menu::act(4189, 1, false, 'a') == menu::kDone && theFile(pkg + "/yanosik-mode") == "icon\n" &&
                               chosen(menu::json('a'), 4187, 1) &&
                               menu::act(4189, 2, false, 'a') == menu::kDone && theFile(pkg + "/yanosik-mode") == "always\n" &&
                               menu::act(4189, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/yanosik-mode") &&
+                              menu::act(4209, 1, false, 'a') == menu::kDone && theFile(pkg + "/overspeed-alert") == "5\n" &&
+                              chosen(menu::json('a'), 4207, 1) &&
+                              menu::act(4209, 2, false, 'a') == menu::kDone && theFile(pkg + "/overspeed-alert") == "10\n" &&
+                              menu::act(4209, 3, false, 'a') == menu::kDone && theFile(pkg + "/overspeed-alert") == "15\n" &&
+                              menu::act(4209, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/overspeed-alert") &&
                               menu::act(4411, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/decoder.yanosik") &&
-                              menu::act(4414, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/overspeed-alert") &&
                               menu::act(4417, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/yanosik-beep"));
     // "Forward buttons": a list, a row's push switches its tick
     check("forward buttons", j.find("\"4170\":{\"action\":4172,\"rows\":[[0,\"MEDIA button\",\"Opens current music app\"],") != string::npos &&

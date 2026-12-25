@@ -133,6 +133,7 @@ GERMAN = {
     302: 'Deinstallation konnte nicht vorgemerkt werden',
     303: '(keine Eintraege)',
     304: 'Yanosik-Modus',
+    305: 'Tempowarnung',
 }
 ENGLISH = {
     1: 'CarPlay / Android Auto',
@@ -251,6 +252,7 @@ ENGLISH = {
     302: 'Could not queue the uninstall',
     303: '(no entries)',
     304: 'Yanosik mode',
+    305: 'Overspeed warning',
 }
 # "Android Auto DPI" (Developer Options, user 2026-12-08): the gauge's text by its value, 100 .. 200 in 10 DPI steps
 # (aa_entry_plugin.cpp kDpi: DPI_FIRST + step)

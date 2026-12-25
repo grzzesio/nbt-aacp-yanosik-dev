@@ -71,7 +71,7 @@ static inline void slotVersion(char slot,char* out,size_t size) {
 enum Flag { kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFlagSw, kFlag30, kFlagFps, kFlagNoVolume,
             kFlagDebug, kFlagRestoreSource, kFlagAltOverlay, kFlagRounded, kFlagBtOn, kFlagTelCp, kFlagFavFirst,
             kFlagNavPhone, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
-            kFlagResumeBack, kFlagPromptsMute, kFlagNavOff, kFlagSpeed, kFlagYanosik, kFlagOverspeed, kFlagYanosikBeep,
+            kFlagResumeBack, kFlagPromptsMute, kFlagNavOff, kFlagSpeed, kFlagYanosik, kFlagYanosikBeep,
             kFlag500mA, kFlagMini, kFlagCarGps,
             kFlagWebServer, kFlagPushHome, kFlagPanelPage2, kFlagTouchpad, kFlagSshServer, kFlags };
 const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
@@ -80,7 +80,7 @@ const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start"
                                      "tel-to-carplay","favourites-first","nav-to-phone","resume-off",
                                      "voice-off","media-to-phone","session-logs","resume-back",
                                      "prompts-mute","cluster-nav-off","decoder.speedlimit","decoder.yanosik",
-                                     "overspeed-alert","yanosik-beep","carplay.500ma",
+                                     "yanosik-beep","carplay.500ma",
                                      "mini-screen","car-gps-on","web-server","push-long-home",
                                      "decoder.panelpage2","touchpad","ssh-server"};
 // the files "Reset values" removes besides kFlagFile: settings of older versions that nothing reads any more. Since
@@ -125,7 +125,7 @@ const Box kBoxes[]={{712,793,kFlagBackOff,false},{721,796,kFlagSw,true},{722,797
                     {1115,1116,kFlagPromptsMute,true},{1131,1132,kFlagNavOff,false},
                     {2601,2602,kFlag500mA,true},{3001,3002,kFlagCarGps,true},
                     {3301,3302,kFlagWebServer,true},{3304,3305,kFlagSshServer,true},{4404,4405,kFlagSpeed,true},
-                    {4411,4412,kFlagYanosik,true},{4414,4415,kFlagOverspeed,true},{4417,4418,kFlagYanosikBeep,true},
+                    {4411,4412,kFlagYanosik,true},{4417,4418,kFlagYanosikBeep,true},
                     {4407,4408,kFlagAltOverlay,true}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // "Forward buttons" (page 50): a list, each row a tick of its own (its flag there: ticked), its name and what it does
@@ -141,7 +141,7 @@ const unsigned kForwardList=4170, kForwardListModel=4171, kForwardListAction=417
 // reckoning without the car's GPS
 struct Greyed { unsigned checkbox; Flag flag; bool set; };
 const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{4410,kFlagNavOff,true},
-                        {4180,kFlagNavOff,true},{4413,kFlagNavOff,true},{4416,kFlagNavOff,true},{3100,kFlagCarGps,false}};
+                        {4180,kFlagNavOff,true},{4200,kFlagNavOff,true},{4416,kFlagNavOff,true},{3100,kFlagCarGps,false}};
 const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 // The rows with a value (owner 2026-12-21): a row shows its name and, in a box at the right, what is chosen ("Layout
 // [Full screen]"); its push opens a page with a list of the options, each a row of two lines (its name, and under it
@@ -201,6 +201,12 @@ const char* const kYanosikModeShown[]={"Smart (500 m)","Icon only","Always alert
 const char* const kYanosikModeAbout[]={"Full alert normally; yields to turns within 500 m",
                                        "Shows warning badge and speed limit without overriding nav",
                                        "Always shows full Yanosik alert and countdown"};
+const char* const kOverspeedValues[]={"off","5","10","15"};        // nbt_cluster: overspeed alert threshold (km/h)
+const char* const kOverspeedShown[]={"Off","+5 km/h","+10 km/h","+15 km/h"};
+const char* const kOverspeedAbout[]={"Do not warn when exceeding speed limit",
+                                     "Warn when speed exceeds limit by 5 km/h or more",
+                                     "Warn when speed exceeds limit by 10 km/h or more",
+                                     "Warn when speed exceeds limit by 15 km/h or more"};
 const Choice kChoices[]={{"open-on-connect","Bring session to front",3,1,4000,46,false,kOpenValues,kOpenShown,kOpenShown,kOpenAbout},
                          {"drive-side","Driver side",3,0,4020,48,false,kSideValues,kSideShown,kSideTitles,kSideAbout},
                          {"color-scheme","Suggested Appearance",3,0,4040,49,false,kSchemeValues,kSchemeShown,kSchemeShown,kSchemeAbout},
@@ -210,7 +216,8 @@ const Choice kChoices[]={{"open-on-connect","Bring session to front",3,1,4000,46
                          {"maintain-bt-on","Keep phone connected",2,0,4120,72,false,kBtValues,kBtShown,kBtShown,kBtAbout},
                          {"panel-at-start","Overlay",4,3,4140,74,false,kOverlayValues,kOverlayShown,kOverlayTitles,kOverlayAbout},
                          {"bmw-app","BMW app should",4,0,4160,76,false,kBmwValues,kBmwShown,kBmwTitles,kBmwAbout},
-                         {"yanosik-mode","Yanosik display mode",3,0,4180,79,false,kYanosikModeValues,kYanosikModeShown,kYanosikModeShown,kYanosikModeAbout}};
+                         {"yanosik-mode","Yanosik display mode",3,0,4180,79,false,kYanosikModeValues,kYanosikModeShown,kYanosikModeShown,kYanosikModeAbout},
+                         {"overspeed-alert","Overspeed warning",4,0,4200,90,false,kOverspeedValues,kOverspeedShown,kOverspeedShown,kOverspeedAbout}};
 const int kChoiceCount=sizeof(kChoices)/sizeof(kChoices[0]);
 // "Overlay" opens page 74, whose first row (a name and its value, as the rows above) opens the options' page 78;
 // ids as a row's from its base

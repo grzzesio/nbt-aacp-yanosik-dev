@@ -239,6 +239,8 @@ const char* const kSpeedFile = "/fs/ram3/nbt-aa-speedlimit";
 const char* const kYanosikFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.yanosik";
 const char* const kYanosikModeFile = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/yanosik-mode";
 const char* const kOverspeedFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/overspeed-alert";
+const char* const kYanosikBeepFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/yanosik-beep";
+const char* const kYanosikBeepReq = "/fs/ram3/nbt-aa-yanosik-beep";
 const char* const kYanosikFile = "/fs/ram3/nbt-aa-yanosik";
 const char* const kYanosikSimFile = "/fs/ram3/nbt-aa-yanosik-sim";
 const char* const kTripCdsFile = "/fs/ram3/nbt-aa-trip";
@@ -1038,7 +1040,24 @@ int yanosikMode() {
     }
     return mode;
 }
-double readTripSpeedKmh() {
+int overspeedMargin() {
+    static long long seen = -2; static int margin = 0;
+    struct stat st;
+    const long long key = stat(kOverspeedFlag, &st) == 0 ? (long long)st.st_mtime * 4096 + (st.st_size & 4095) : -1;
+    if (key == seen) return margin;
+    seen = key; margin = 0;
+    if (FILE* f = key >= 0 ? fopen(kOverspeedFlag, "r") : 0) {
+        char w[16] = "";
+        if (fscanf(f, "%15s", w) != 1) w[0] = 0;
+        fclose(f);
+        if (!w[0]) margin = 10;
+        else if (!strcmp(w, "off") || !strcmp(w, "0")) margin = 0;
+        else { const int v = atoi(w); margin = (v >= 1 && v <= 50) ? v : 0; }
+    }
+    return margin;
+}
+double readTripSpeedKmh(bool* hasSpeed = 0) {
+    if (hasSpeed) *hasSpeed = false;
     struct stat st;
     if (stat(kTripCdsFile, &st) != 0 || time(0) - (long)st.st_mtime > 10) return 0.0;
     FILE* f = fopen(kTripCdsFile, "r");
@@ -1052,12 +1071,23 @@ double readTripSpeedKmh() {
         const char* end = strchr(line, '\n');
         const char* p = strstr(line, "\"speedActual\":");
         double v = 0.0;
-        if (p && (!end || p < end) && sscanf(p + 14, "%lf", &v) == 1 && v >= 0.0) return v;
+        if (p && (!end || p < end) && sscanf(p + 14, "%lf", &v) == 1 && v >= 0.0) {
+            if (hasSpeed) *hasSpeed = true;
+            return v;
+        }
         break;
     }
     return 0.0;
 }
-struct YanosikAlert { int active, color, limit, in_zone, avg_kmh; long long dist_m; long mtime; std::string label; };
+enum YanIcon { kYanIconNone = 0, kYanIconCamera, kYanIconOpp, kYanIconPolice, kYanIconCone, kYanIconTri };
+int yanosikIconOf(const std::string& cat) {
+    if (cat == "speed_camera") return kYanIconCamera;
+    if (cat == "section_control") return kYanIconOpp;
+    if (cat == "speed_check" || cat == "police" || cat == "unmarked_police" || cat == "inspection") return kYanIconPolice;
+    if (cat == "roadworks") return kYanIconCone;
+    return kYanIconTri;
+}
+struct YanosikAlert { int active, color, limit, in_zone, avg_kmh; long long dist_m, section_len_m; long mtime; std::string category, label; };
 bool readYanosik(YanosikAlert& y, bool& fromSim) {
     fromSim = false;
     struct stat st;
@@ -1074,19 +1104,21 @@ bool readYanosik(YanosikAlert& y, bool& fromSim) {
     if (!f) return false;
     y = YanosikAlert();
     y.active = y.color = y.limit = y.in_zone = y.avg_kmh = 0;
-    y.dist_m = -1;
+    y.dist_m = -1; y.section_len_m = 0;
     y.mtime = fromSim ? (long)time(0) : (long)st.st_mtime;
     char line[128];
     while (fgets(line, sizeof(line), f)) {
         size_t l = strlen(line);
         while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
         if (!strncmp(line, "active=", 7)) y.active = atoi(line + 7);
+        else if (!strncmp(line, "category=", 9)) y.category = line + 9;
         else if (!strncmp(line, "label=", 6)) y.label = line + 6;
         else if (!strncmp(line, "dist_m=", 7)) y.dist_m = atoll(line + 7);
         else if (!strncmp(line, "color=", 6)) y.color = atoi(line + 6);
         else if (!strncmp(line, "limit=", 6)) y.limit = atoi(line + 6);
         else if (!strncmp(line, "in_zone=", 8)) y.in_zone = atoi(line + 8);
         else if (!strncmp(line, "avg_kmh=", 8)) y.avg_kmh = atoi(line + 8);
+        else if (!strncmp(line, "section_len_m=", 14)) y.section_len_m = atoll(line + 14);
     }
     fclose(f);
     if (y.limit < 5 || y.limit > 160) y.limit = 0;
@@ -1485,6 +1517,111 @@ void paletteSquares(unsigned inst) {
 }
 const int kColourTest = -2;   // nav.type for the colour test: no manoeuvre, paletteSquares instead
 
+// Vector Yanosik category icons (convex filled polygons for 6WA / colour HUD / 6WA HUD; holeCol < 0 keeps hollow
+// additive geometry for transparent windshields).
+void vectorRect(double x, double y, double w, double h) {
+    std::vector<Pt> q;
+    q.push_back(P(x, y)); q.push_back(P(x + w, y)); q.push_back(P(x + w, y + h)); q.push_back(P(x, y + h));
+    polyline(q, 3);
+}
+void vectorDisc(double cx, double cy, double r, int steps = 12) {
+    for (int k = 0; k < 2; ++k) {
+        carrow::Shape s; s.type = 3;
+        s.p.push_back(carrow::mk(cx, cy));
+        for (int i = 0; i <= steps; ++i) s.p.push_back(carrow::at(carrow::mk(cx, cy), (k * steps + i) * 180.0 / steps, r));
+        polyline(s);
+    }
+}
+void vectorRing(double cx, double cy, double rOut, double rIn, int steps = 12) {
+    for (int k = 0; k < 2; ++k) {
+        carrow::Shape s; s.type = 3;
+        for (int i = 0; i <= steps; ++i) s.p.push_back(carrow::at(carrow::mk(cx, cy), (k * steps + i) * 180.0 / steps, rOut));
+        for (int i = steps; i >= 0; --i) s.p.push_back(carrow::at(carrow::mk(cx, cy), (k * steps + i) * 180.0 / steps, rIn));
+        polyline(s);
+    }
+}
+void vectorYanosikIcon(int icon, double cx, double cy, double r, int accentCol, int bodyCol, int holeCol, bool restoreWhite) {
+    if (icon == kYanIconCamera) {
+        colour(g_inst, (uint8_t)bodyCol);
+        vectorRect(cx - r * 0.11, cy + r * 0.24, r * 0.22, r * 0.66);
+        vectorRect(cx - r * 0.36, cy + r * 0.80, r * 0.72, r * 0.14);
+        if (holeCol >= 0) {
+            vectorRect(cx - r * 0.44, cy - r * 0.50, r * 0.88, r * 0.78);
+            colour(g_inst, (uint8_t)accentCol);
+            std::vector<Pt> hood;
+            hood.push_back(P(cx - r * 0.44, cy - r * 0.72)); hood.push_back(P(cx + r * 0.52, cy - r * 0.72));
+            hood.push_back(P(cx + r * 0.38, cy - r * 0.50)); hood.push_back(P(cx - r * 0.44, cy - r * 0.50));
+            polyline(hood, 3);
+            colour(g_inst, (uint8_t)holeCol);
+            vectorDisc(cx, cy - r * 0.11, r * 0.30, 12);
+            colour(g_inst, (uint8_t)accentCol);
+            vectorRing(cx, cy - r * 0.11, r * 0.30, r * 0.17, 12);
+        } else {
+            // Hollow frame for transparent HUD windshield (no black over fill)
+            const double t = fmax(2.2, r * 0.13);
+            const double x0 = cx - r * 0.44, y0 = cy - r * 0.50, w = r * 0.88, h = r * 0.78;
+            vectorRect(x0, y0, w, t); vectorRect(x0, y0 + h - t, w, t);
+            vectorRect(x0, y0, t, h); vectorRect(x0 + w - t, y0, t, h);
+            colour(g_inst, (uint8_t)accentCol);
+            vectorRect(x0, y0 - r * 0.20, w + r * 0.08, t);
+            vectorRing(cx, cy - r * 0.11, r * 0.25, fmax(1.0, r * 0.25 - t), 10);
+        }
+    } else if (icon == kYanIconOpp) {
+        colour(g_inst, (uint8_t)bodyCol);
+        vectorRect(cx - r * 0.84, cy - r * 0.54, r * 1.68, r * 0.17);
+        vectorRect(cx - r * 0.84, cy - r * 0.54, r * 0.17, r * 1.14);
+        vectorRect(cx + r * 0.67, cy - r * 0.54, r * 0.17, r * 1.14);
+        std::vector<Pt> rl, rr;
+        rl.push_back(P(cx - r * 0.56, cy + r * 0.66)); rl.push_back(P(cx - r * 0.40, cy + r * 0.66));
+        rl.push_back(P(cx - r * 0.20, cy + r * 0.16)); rl.push_back(P(cx - r * 0.32, cy + r * 0.16));
+        polyline(rl, 3);
+        rr.push_back(P(cx + r * 0.40, cy + r * 0.66)); rr.push_back(P(cx + r * 0.56, cy + r * 0.66));
+        rr.push_back(P(cx + r * 0.32, cy + r * 0.16)); rr.push_back(P(cx + r * 0.20, cy + r * 0.16));
+        polyline(rr, 3);
+        colour(g_inst, (uint8_t)accentCol);
+        vectorRect(cx - r * 0.54, cy - r * 0.37, r * 0.32, r * 0.32);
+        vectorRect(cx + r * 0.22, cy - r * 0.37, r * 0.32, r * 0.32);
+        vectorRect(cx - r * 0.06, cy + r * 0.16, r * 0.12, r * 0.17);
+        vectorRect(cx - r * 0.07, cy + r * 0.43, r * 0.14, r * 0.23);
+    } else if (icon == kYanIconPolice) {
+        colour(g_inst, (uint8_t)bodyCol);
+        std::vector<Pt> base;
+        base.push_back(P(cx - r * 0.58, cy + r * 0.62)); base.push_back(P(cx + r * 0.58, cy + r * 0.62));
+        base.push_back(P(cx + r * 0.46, cy + r * 0.36)); base.push_back(P(cx - r * 0.46, cy + r * 0.36));
+        polyline(base, 3);
+        static const double kRayDeg[5] = { -155.0, -125.0, -90.0, -55.0, -25.0 };
+        const double hw = fmax(1.3, r * 0.06);
+        for (int i = 0; i < 5; ++i) {
+            const double a = kRayDeg[i] * M_PI / 180.0;
+            polyline(carrow::band(carrow::mk(cx + cos(a) * r * 0.56, cy - r * 0.04 + sin(a) * r * 0.56),
+                                  carrow::mk(cx + cos(a) * r * 0.88, cy - r * 0.04 + sin(a) * r * 0.88), hw));
+        }
+        colour(g_inst, (uint8_t)accentCol);
+        std::vector<Pt> dome;
+        dome.push_back(P(cx - r * 0.38, cy + r * 0.32)); dome.push_back(P(cx + r * 0.38, cy + r * 0.32));
+        dome.push_back(P(cx + r * 0.28, cy - r * 0.18)); dome.push_back(P(cx - r * 0.28, cy - r * 0.18));
+        polyline(dome, 3);
+        vectorDisc(cx, cy - r * 0.16, r * 0.28, 10);
+    } else if (icon == kYanIconCone) {
+        colour(g_inst, (uint8_t)accentCol);
+        vectorRect(cx - r * 0.66, cy + r * 0.52, r * 1.32, r * 0.18);
+        std::vector<Pt> cone;
+        cone.push_back(P(cx - r * 0.46, cy + r * 0.52)); cone.push_back(P(cx + r * 0.46, cy + r * 0.52));
+        cone.push_back(P(cx + r * 0.13, cy - r * 0.68)); cone.push_back(P(cx - r * 0.13, cy - r * 0.68));
+        polyline(cone, 3);
+        colour(g_inst, (uint8_t)bodyCol);
+        std::vector<Pt> b1, b2;
+        b1.push_back(P(cx - r * 0.24, cy - r * 0.22)); b1.push_back(P(cx + r * 0.24, cy - r * 0.22));
+        b1.push_back(P(cx + r * 0.19, cy - r * 0.44)); b1.push_back(P(cx - r * 0.19, cy - r * 0.44));
+        polyline(b1, 3);
+        b2.push_back(P(cx - r * 0.37, cy + r * 0.24)); b2.push_back(P(cx + r * 0.37, cy + r * 0.24));
+        b2.push_back(P(cx + r * 0.32, cy + r * 0.02)); b2.push_back(P(cx - r * 0.32, cy + r * 0.02));
+        polyline(b2, 3);
+    } else {
+        vectorAlert(cx, cy, r, holeCol < 0, accentCol, holeCol >= 0 ? holeCol : accentCol, holeCol >= 0 ? bodyCol : -1);
+    }
+    if (restoreWhite) colour(g_inst, kHudWhite);
+}
 // both beside a 6WA's arrow. kOnMirror: with hud-6wa-05, at the sides of the HUD's picture (the HUD's own coordinates,
 // not mapped from the 6WA's). kOnColourHud: the colour layout's bottom left (F11 / F15, r = 14 with lanes to clear the
 // lane row, r = 18 without), the alert above the sign there when the lane row takes the bottom.
@@ -1492,7 +1629,7 @@ const int kColourTest = -2;   // nav.type for the colour test: no manoeuvre, pal
 // left of BMW's bar 0x16 (about x 200..215): x 150..200, in the 6WA's colours: a white disc, a red ring and black digits; the alert
 // under it, white with a red rim and a black mark
 enum BadgePlace { kOn6waWide, kOnMirror, kOnColourHud };
-void badges(BadgePlace at, bool lanes, int limit, bool alert) {
+void badges(BadgePlace at, bool lanes, int limit, bool alert, int yanIcon = kYanIconNone, bool centerIcon = false) {
     if (at == kOn6waWide) {
         // x 150..200 (owner 2026-12-18: at x 146 BMW's arrows reaching x 141 touched it; BMW's bar starts about x 200),
         // unless cluster-6wa-tune puts them elsewhere; never moved with the drawing
@@ -1500,7 +1637,14 @@ void badges(BadgePlace at, bool lanes, int limit, bool alert) {
         // sign's edge, as BMW's own glyphs do
         const bool xf = g_tuneXf;
         g_tuneXf = false;
-        if (alert && g_tune.alertR > 0) vectorAlert(g_tune.alertX, g_tune.alertY, g_tune.alertR, false, k6waRed, k6waBlack, k6waWhite);
+        if (centerIcon && yanIcon != kYanIconNone) {
+            vectorYanosikIcon(yanIcon, 80, 82, 52, alert ? k6waRed : k6waWhite, k6waWhite, k6waBlack, false);
+        } else if (alert && g_tune.alertR > 0) {
+            if (yanIcon != kYanIconNone && yanIcon != kYanIconTri)
+                vectorYanosikIcon(yanIcon, g_tune.alertX, g_tune.alertY, g_tune.alertR, k6waRed, k6waWhite, k6waBlack, false);
+            else
+                vectorAlert(g_tune.alertX, g_tune.alertY, g_tune.alertR, false, k6waRed, k6waBlack, k6waWhite);
+        }
         if (limit > 0 && g_tune.signR > 0) {
             const double cx = g_tune.signX, cy = g_tune.signY, r = g_tune.signR + 3.5;   // the outline: 3.5 px of black (owner: 2.5 a little thin)
             colour(g_inst, k6waBlack);
@@ -1515,14 +1659,36 @@ void badges(BadgePlace at, bool lanes, int limit, bool alert) {
         g_tuneXf = xf;
     } else if (at == kOnMirror) {
         if (limit > 0) vectorSign(18, 49, 16, limit, false);
-        if (alert) vectorAlert(102, 49, 12, false);
+        if (centerIcon && yanIcon != kYanIconNone)
+            vectorYanosikIcon(yanIcon, 64, 51, 26, kHudWhite, kHudWhite, -1, false);
+        else if (alert) {
+            if (yanIcon != kYanIconNone && yanIcon != kYanIconTri)
+                vectorYanosikIcon(yanIcon, 102, 49, 13, kHudWhite, kHudWhite, -1, false);
+            else
+                vectorAlert(102, 49, 12, false);
+        }
     } else if (lanes) {
         // colour HUD with lanes: stay left of kHudBadgeLaneRow's leftmost lane (x 58..70 at 5+ lanes)
         if (limit > 0) vectorSign(40.5, 103, 14, limit, true);
-        if (alert) vectorAlert(40.5, limit > 0 ? 74 : 103, limit > 0 ? 12.2 : 13.5, true);
+        if (alert) {
+            if (yanIcon != kYanIconNone && yanIcon != kYanIconTri)
+                vectorYanosikIcon(yanIcon, 40.5, limit > 0 ? 74 : 103, limit > 0 ? 13.0 : 14.5, kHudAmber, kHudWhite, -1, true);
+            else
+                vectorAlert(40.5, limit > 0 ? 74 : 103, limit > 0 ? 12.2 : 13.5, true);
+        }
     } else {
-        if (limit > 0) vectorSign(44, 100, 18, limit, true);
-        if (alert) vectorAlert(limit > 0 ? 80 : 44, 100, 15, true);
+        if (centerIcon && yanIcon != kYanIconNone) {
+            vectorYanosikIcon(yanIcon, 92, 54, 34, alert ? kHudAmber : kHudWhite, kHudWhite, -1, true);
+            if (limit > 0) vectorSign(44, 100, 18, limit, true);
+        } else {
+            if (limit > 0) vectorSign(44, 100, 18, limit, true);
+            if (alert) {
+                if (yanIcon != kYanIconNone && yanIcon != kYanIconTri)
+                    vectorYanosikIcon(yanIcon, limit > 0 ? 80 : 44, 100, 16, kHudAmber, kHudWhite, -1, true);
+                else
+                    vectorAlert(limit > 0 ? 80 : 44, 100, 15, true);
+            }
+        }
     }
 }
 // ImageAddBitmap, layout found on the car 2026-11-08 (ResultAck [inst][bitmapId][p5]; a wrong 4th byte = ErrorAck 06 04):
@@ -2092,8 +2258,9 @@ int main(int argc, char** argv) {
     const long long t0 = nowMs();
     bool shown = false, barShown = false;
     unsigned cur6waBuf = layout.drawB;   // 6WA: next draw goes into the other buffer, then 20E swaps to it
-    int drawn = -1000, drawnExit = 0, drawnLimit = 0, drawnWhere = 0, hudLimit = 0; long long drawnAngle = -999; std::string drawnExits, drawnLanes; int drawnExitNo = 0;
-    bool drawnAlert = false, hudAlert = false;
+    int drawn = -1000, drawnExit = 0, drawnLimit = 0, drawnWhere = 0, hudLimit = 0, drawnYanIcon = kYanIconNone; long long drawnAngle = -999; std::string drawnExits, drawnLanes; int drawnExitNo = 0;
+    bool drawnAlert = false, hudAlert = false, drawnYanCenter = false;
+    long long stoppedSinceMs = 0, lastUrgentBeepMs = -60000;
     unsigned drawnTune = 0;
     std::string shownStreet = "\x01", shownHudStreet, shown6waStreet = "\x01", shownDist = "\x01", shownUnit = "\x01", shownShield, shownHudShield;
     int lastBar = -1; unsigned lastBmw = 0;
@@ -2173,51 +2340,71 @@ int main(int argc, char** argv) {
             n.road = ((t - t0) / 20000) % 2 ? "B 40 Fulda" : "A 66 Frankfurt";   // shield changes every 20 s
             n.lanes = "1o,1o,3h,3h"; n.speedLimit = 50;
         } else haveNav = readNav(n);
-        bool yanosikAlert = false, yanosikSim = false;
-        int yanosikPopupLimit = 0;
-        const double tripSpeedKmh = (!demo && !liveDemo) ? readTripSpeedKmh() : 0.0;
+        bool yanosikAlert = false, yanosikSim = false, yanosikCenter = false, yanosikOppUrgent = false;
+        int yanosikPopupLimit = 0, yanosikIcon = kYanIconNone, yanosikBar = -1;
+        bool hasTripSpeed = false;
+        const double tripSpeedKmh = (!demo && !liveDemo) ? readTripSpeedKmh(&hasTripSpeed) : 0.0;
+        if (hasTripSpeed) {
+            if (tripSpeedKmh <= 1.0) { if (!stoppedSinceMs) stoppedSinceMs = t; }
+            else if (tripSpeedKmh > 2.0) stoppedSinceMs = 0;
+        } else {
+            stoppedSinceMs = 0;
+        }
+        const bool stationaryPause = hasTripSpeed && stoppedSinceMs && (t - stoppedSinceMs >= 10000);
         const bool yanosikEnabled = !demo && !liveDemo && access(kYanosikFlag, F_OK) == 0;
         if (!demo && !liveDemo) {
             const bool navActive = haveNav && time(0) - n.mtime < 15 && (n.status == 1 || n.status == 3);
             YanosikAlert y;
             if (readYanosik(y, yanosikSim)) {
-                const bool alertOn = y.in_zone
-                    ? (y.limit > 0 && (y.avg_kmh > y.limit || tripSpeedKmh > (double)y.limit + 5.0))
-                    : true;
-                yanosikAlert = alertOn;
-                yanosikPopupLimit = y.limit;
-                const int ymode = yanosikMode();
-                const bool navNear = navActive && n.dist >= 0 && n.dist <= kYanosikNavYieldM;
-                const bool fullAlert = (ymode == kYanModeAlways) ||
-                                       (ymode == kYanModeSmart && (!navActive || !navNear));
-                if (fullAlert) {
-                    /* Full Yanosik alert (Smart >500 m / no route, or Always alert) */
-                    n = Nav(); haveNav = true; n.mtime = y.mtime;
-                    n.status = 1; n.type = -1; n.type2 = -1; n.hasAngle = false; n.angle = 0;
-                    n.road = y.label;
-                    n.dist = y.dist_m;
-                    n.unit = (y.dist_m >= 1000) ? 3 : 1;
-                    char d[16];
-                    if (y.dist_m >= 1000) {
-                        const long long tenths = (y.dist_m + 50) / 100;
-                        snprintf(d, sizeof(d), "%lld.%lld", tenths / 10, tenths % 10);
+                const bool hideWhileStopped = !yanosikSim && stationaryPause && !y.in_zone;
+                if (!hideWhileStopped) {
+                    const bool oppOver = y.in_zone && y.limit > 0 && (y.avg_kmh > y.limit || tripSpeedKmh > (double)y.limit + 5.0);
+                    const bool alertOn = y.in_zone ? oppOver : true;
+                    yanosikAlert = alertOn;
+                    yanosikOppUrgent = oppOver;
+                    yanosikPopupLimit = y.limit;
+                    yanosikIcon = yanosikIconOf(y.category);
+                    const int ymode = yanosikMode();
+                    const bool navNear = navActive && n.dist >= 0 && n.dist <= kYanosikNavYieldM;
+                    const bool fullAlert = (ymode == kYanModeAlways) ||
+                                           (ymode == kYanModeSmart && (!navActive || !navNear));
+                    if (fullAlert) {
+                        /* Full Yanosik alert (Smart >500 m / no route, or Always alert) */
+                        yanosikCenter = true;
+                        if (y.in_zone && y.section_len_m > 0) {
+                            long long bv = (255LL * y.dist_m) / y.section_len_m;
+                            yanosikBar = (int)(bv < 0 ? 0 : bv > 255 ? 255 : bv);
+                        } else if (y.dist_m >= 0 && y.dist_m <= 500) {
+                            long long bv = (255LL * y.dist_m) / 500;
+                            yanosikBar = (int)(bv < 0 ? 0 : bv > 255 ? 255 : bv);
+                        }
+                        n = Nav(); haveNav = true; n.mtime = y.mtime;
+                        n.status = 1; n.type = -1; n.type2 = -1; n.hasAngle = false; n.angle = 0;
+                        n.road = y.label;
+                        n.dist = y.dist_m;
+                        n.unit = (y.dist_m >= 1000) ? 3 : 1;
+                        char d[16];
+                        if (y.dist_m >= 1000) {
+                            const long long tenths = (y.dist_m + 50) / 100;
+                            snprintf(d, sizeof(d), "%lld.%lld", tenths / 10, tenths % 10);
+                        } else {
+                            snprintf(d, sizeof(d), "%lld", y.dist_m);
+                        }
+                        n.distText = d;
+                        n.speedLimit = y.limit;
+                        n.alert = alertOn;
+                    } else if (navActive) {
+                        /* Icon-only mode (A), or Smart yielding to near turn (<= 500 m): keep turn arrow */
+                        if (y.limit > 0) n.speedLimit = y.limit;
+                        if (alertOn) n.alert = true;
                     } else {
-                        snprintf(d, sizeof(d), "%lld", y.dist_m);
+                        /* Icon-only mode (A) without an active route: show warning badge (+ speed limit) alone */
+                        n = Nav(); haveNav = true; n.mtime = y.mtime;
+                        n.status = 1; n.type = -1; n.type2 = -1; n.dist = -1;
+                        n.hasAngle = false; n.angle = 0;
+                        n.speedLimit = y.limit;
+                        n.alert = alertOn;
                     }
-                    n.distText = d;
-                    n.speedLimit = y.limit;
-                    n.alert = alertOn;
-                } else if (navActive) {
-                    /* Icon-only mode (A), or Smart yielding to near turn (<= 500 m): keep turn arrow */
-                    if (y.limit > 0) n.speedLimit = y.limit;
-                    if (alertOn) n.alert = true;
-                } else {
-                    /* Icon-only mode (A) without an active route: show warning badge (+ speed limit) alone */
-                    n = Nav(); haveNav = true; n.mtime = y.mtime;
-                    n.status = 1; n.type = -1; n.type2 = -1; n.dist = -1;
-                    n.hasAngle = false; n.angle = 0;
-                    n.speedLimit = y.limit;
-                    n.alert = alertOn;
                 }
             } else if (!navActive && yanosikEnabled && speedWhere() != kSpeedOff) {
                 /* Standalone Yanosik driving without a route: show the live map speed limit sign alone */
@@ -2379,12 +2566,18 @@ int main(int argc, char** argv) {
             if (yanosikPopupLimit > 0) n.speedLimit = yanosikPopupLimit;
             if (yanosikAlert) n.alert = true;
             bool overspeedAlert = false;
-            if (!demo && !liveDemo && limitWhere != kSpeedOff && n.speedLimit > 0 &&
-                access(kOverspeedFlag, F_OK) == 0 && tripSpeedKmh >= (double)(n.speedLimit + 10)) {
+            const int margin = (!demo && !liveDemo) ? overspeedMargin() : 0;
+            if (margin > 0 && limitWhere != kSpeedOff && n.speedLimit > 0 &&
+                tripSpeedKmh >= (double)(n.speedLimit + margin)) {
                 n.alert = true;
                 overspeedAlert = true;
             }
-            const int alertWhere = (yanosikAlert || overspeedAlert) ? (where ? where : kSpeedBoth) : where;
+            if ((overspeedAlert || yanosikOppUrgent) && !yanosikSim &&
+                access(kYanosikBeepFlag, F_OK) == 0 && t - lastUrgentBeepMs >= 15000) {
+                if (FILE* bf = fopen(kYanosikBeepReq, "w")) { fputs("2\n", bf); fclose(bf); }
+                lastUrgentBeepMs = t;
+            }
+            const int alertWhere = (yanosikAlert || overspeedAlert || yanosikCenter) ? (where ? where : kSpeedBoth) : where;
             // with BMW's shapes, BMW's view of the manoeuvre (gv_shapes.hpp): its phase by the distance, the view by it
             int btype; unsigned bout;
             gv::fromAa(big, n.hasAngle, n.angle, btype, bout);
@@ -2416,6 +2609,7 @@ int main(int argc, char** argv) {
                 const bool changed = big != drawn || ang != drawnAngle || n.exits != drawnExits || exitNumber != drawnExit || laneText != drawnLanes ||
                                      n.exitNo != drawnExitNo ||
                                      limit != drawnLimit || alert != drawnAlert || whereSig != drawnWhere || kind != drawnKind ||
+                                     yanosikIcon != drawnYanIcon || yanosikCenter != drawnYanCenter ||
                                      g_tune.version != drawnTune;
                 if (changed) {
                     g_tuneXf = g_wide6wa;   // cluster-6wa-tune moves and scales what goes into the wide area (polyline)
@@ -2501,7 +2695,7 @@ int main(int argc, char** argv) {
                         // the exit number, the sign and the alert into the same buffer after the frame: BMW's white and line
                         // width 0 first (the frame leaves its last colour set); colour() and lineWidth() make the next
                         // gvDraw send BMW's setters again
-                        if ((here && (limit || alert)) || numberHere) {
+                        if ((here && (limit || alert || (yanosikCenter && yanosikIcon != kYanIconNone))) || numberHere) {
                             colour(nextBuf, gv::fillIndex(0xFFFFFFFFu));
                             lineWidth(nextBuf, 0);
                             g_inst = nextBuf;
@@ -2514,7 +2708,7 @@ int main(int argc, char** argv) {
                             }
                             g_xf = false;   // the badges' places are the HUD's own with hud-6wa-05 (kOnMirror)
                             badges(g_hud05 ? kOnMirror : colourHud ? kOnColourHud : kOn6waWide, !lanes.empty(),
-                                   hereLimit ? limit : 0, hereAlert && alert);
+                                   hereLimit ? limit : 0, hereAlert && alert, yanosikIcon, yanosikCenter);
                             g_inst = kDraw;
                         }
                         g_xf = false;
@@ -2528,7 +2722,7 @@ int main(int argc, char** argv) {
                     drawnTune = g_tune.version;
                     drawn = big; drawnAngle = ang; drawnExits = n.exits; drawnExit = exitNumber; drawnLanes = laneText; drawnLimit = limit; drawnAlert = alert;
                     drawnExitNo = n.exitNo;
-                    drawnWhere = whereSig; drawnKind = kind;
+                    drawnWhere = whereSig; drawnKind = kind; drawnYanIcon = yanosikIcon; drawnYanCenter = yanosikCenter;
                 }
                 std::string dist = d.number;
                 if (dist.size() > 4) dist = dist.substr(0, 4);
@@ -2544,8 +2738,11 @@ int main(int argc, char** argv) {
                 if (layout.street) {   // colour HUD: the top line, about 22 columns
                     if (topText != shownStreet) { hudText(layout.street, ctext::fitStreet(ctext::codePoints(topText), 22)); shownStreet = topText; }
                 }
-                if (g_wide6wa) {   // BMW's bar 0x16 as on the 6WB: from its MAIN point (gvBar), hidden before it and at a destination
-                    if (ph >= 3 && btype != 3) {
+                if (g_wide6wa) {   // BMW's bar 0x16 as on the 6WB: from its MAIN point (gvBar), or Yanosik / OPP countdown
+                    if (yanosikBar >= 0) {
+                        if (yanosikBar != lastBar) { bar(yanosikBar, k6waWideBar); lastBar = yanosikBar; }
+                        if (!barShown) { visible(k6waWideBar, true); barShown = true; }
+                    } else if (ph >= 3 && btype != 3) {
                         const int v = gvBar(n.dist);
                         if (v != lastBar) { bar(v, k6waWideBar); lastBar = v; }
                         if (!barShown) { visible(k6waWideBar, true); barShown = true; }
@@ -2555,8 +2752,8 @@ int main(int argc, char** argv) {
                     const std::string street = ctext::street(topText, k6waStreetCols);
                     if (street != shown6waStreet) { streetText(k6waStreet, street); shown6waStreet = street; }
                 }
-                if (layout.bar) {   // the colour layout: BMW's bar (gvBar), full before MAIN, as the bar's
-                    const int v = ph >= 3 && btype != 3 ? gvBar(n.dist) : 255;   // 0x13 stays visible for the texts (kHudSubs)
+                if (layout.bar) {   // the colour layout: BMW's bar (gvBar) or Yanosik / OPP countdown
+                    const int v = yanosikBar >= 0 ? yanosikBar : (ph >= 3 && btype != 3 ? gvBar(n.dist) : 255);
                     if (v != lastBar) { bar(v, layout.bar); lastBar = v; }
                 }
             } else {
@@ -2660,7 +2857,10 @@ int main(int argc, char** argv) {
                 // distance bar: BMW's (gvBar) from MAIN, sent at each change of its value, hidden before MAIN (BMW's
                 // controller hides it at a new manoeuvre; nav.state names none, and the same turn twice in a row is one);
                 // not for a destination (its view, RDA, has no bar)
-                if (ph >= 3 && btype != 3) {
+                if (yanosikBar >= 0) {
+                    if (yanosikBar != lastBar) { lastBar = yanosikBar; bar(lastBar); }
+                    if (!barShown) { visible(kBar, true); barShown = true; }
+                } else if (ph >= 3 && btype != 3) {
                     if (gvBar(n.dist) != lastBar) { lastBar = gvBar(n.dist); bar(lastBar); }
                     if (!barShown) { visible(kBar, true); barShown = true; }
                 } else if (barShown) { visible(kBar, false); barShown = false; lastBar = -1; }
