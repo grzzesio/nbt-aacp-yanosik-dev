@@ -337,7 +337,7 @@ static void replayed(void)
         pascd += !strncmp(out[i], "$PASCD", 6);
     }
     check("its position goes out, valid, not the car's", gga == 1 && strstr(out[1], "$GPRMC") && strstr(out[1], ",A,4706.0"));
-    check("no speed of the car's (it stands)", pascd == 0);
+    check("synthetic PASCD with gear D and replay speed", pascd == 1 && strstr(out[2], ",C,D,0,1,0.00,10.000") != 0);
     drive(10, 0, 0, 1);
     check("the next road's limit", strstr(g_said, "the road's limit is 70 km/h") != 0);
     drive(10, 0, 0, 1);

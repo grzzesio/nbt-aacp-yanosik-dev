@@ -463,13 +463,19 @@ unsigned loc_due(struct loc* l, struct loc_link* k, long long now, long long utc
     if (whole)
         k->next = now - k->next >= 1000 ? now + 1000 : k->next + 1000;
     k->next_dr = now + 1000 / (c->rate_hz > 0 ? c->rate_hz : 1);
-    if (l->replay) {   /* a drive played back: its position once a second, valid, nothing of the car's own */
+    if (l->replay) {   /* a drive played back: its position once a second, valid, plus synthetic PASCD (gear D + replay speed) */
         if (!whole)
             return 0;
         f = l->replay_fix;
         utc_ms -= utc_ms % 1000;
         n = add(l, k, n, kind, loc_gga(out[n], LOC_SENTENCE, &f, 1, utc_ms), LOC_GGA);
         n = add(l, k, n, kind, loc_rmc(out[n], LOC_SENTENCE, &f, LOC_VALID, utc_ms), LOC_RMC);
+        if (k->kinds & LOC_PASCD) {
+            s[0].at = now;
+            s[0].v = f.speed > 0 ? f.speed : 0.0;
+            k->speed_at = now;
+            n = add(l, k, n, kind, loc_pascd(out[n], LOC_SENTENCE, f.speed > 0.1 ? 'D' : 'P', s, 1), LOC_PASCD);
+        }
         k->speed_n = l->speed.n;
         k->yaw_n = l->yaw.n;
         return n;
