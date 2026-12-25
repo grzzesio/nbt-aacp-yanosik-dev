@@ -32,6 +32,7 @@
 #include "cluster_detect.hpp"
 #include "gv_shapes.hpp"
 #include "cluster_scene.hpp"
+#include "yanosik_icons.hpp"
 #include <ctype.h>
 #include <dirent.h>
 #include <math.h>
@@ -1357,7 +1358,7 @@ std::vector<uint32_t> topLine(const std::string& sh, int limit, bool alert = fal
 // Rainer Tok's (discussion 56, 2026-12-14): a filled ring (two C-shaped halves) round the number in filled stroke digits,
 // and a warning triangle of filled bands. Colours only on the colour HUD, his F11's palette: the ring and the triangle
 // amber 0x02, the digits white 0x04, and white again after the triangle (as he leaves it).
-const uint8_t kHudAmber = 0x02, kHudWhite = 0x04;
+const uint8_t kHudAmber = 0x02, kHudDarkRed = 0x03, kHudWhite = 0x04, kHudGrey = 0x0D;
 // ring, ink: a palette number for the ring and the digits (-1: as colours says); disc: a white disc under them (-1: none)
 // steps: points a half circle (12: 15 degrees); rimPart: the ring's width as a part of r
 // a number in filled stroke digits (ribbons), centred at (cx, cy), h px tall, the digits gapPart / 8 of h apart
@@ -1517,108 +1518,26 @@ void paletteSquares(unsigned inst) {
 }
 const int kColourTest = -2;   // nav.type for the colour test: no manoeuvre, paletteSquares instead
 
-// Vector Yanosik category icons (convex filled polygons for 6WA / colour HUD / 6WA HUD; holeCol < 0 keeps hollow
-// additive geometry for transparent windshields).
-void vectorRect(double x, double y, double w, double h) {
-    std::vector<Pt> q;
-    q.push_back(P(x, y)); q.push_back(P(x + w, y)); q.push_back(P(x + w, y + h)); q.push_back(P(x, y + h));
-    polyline(q, 3);
-}
-void vectorDisc(double cx, double cy, double r, int steps = 12) {
-    for (int k = 0; k < 2; ++k) {
-        carrow::Shape s; s.type = 3;
-        s.p.push_back(carrow::mk(cx, cy));
-        for (int i = 0; i <= steps; ++i) s.p.push_back(carrow::at(carrow::mk(cx, cy), (k * steps + i) * 180.0 / steps, r));
-        polyline(s);
-    }
-}
-void vectorRing(double cx, double cy, double rOut, double rIn, int steps = 12) {
-    for (int k = 0; k < 2; ++k) {
-        carrow::Shape s; s.type = 3;
-        for (int i = 0; i <= steps; ++i) s.p.push_back(carrow::at(carrow::mk(cx, cy), (k * steps + i) * 180.0 / steps, rOut));
-        for (int i = steps; i >= 0; --i) s.p.push_back(carrow::at(carrow::mk(cx, cy), (k * steps + i) * 180.0 / steps, rIn));
-        polyline(s);
-    }
-}
-void vectorYanosikIcon(int icon, double cx, double cy, double r, int accentCol, int bodyCol, int holeCol, bool restoreWhite) {
-    if (icon == kYanIconCamera) {
-        colour(g_inst, (uint8_t)bodyCol);
-        vectorRect(cx - r * 0.11, cy + r * 0.24, r * 0.22, r * 0.66);
-        vectorRect(cx - r * 0.36, cy + r * 0.80, r * 0.72, r * 0.14);
-        if (holeCol >= 0) {
-            vectorRect(cx - r * 0.44, cy - r * 0.50, r * 0.88, r * 0.78);
-            colour(g_inst, (uint8_t)accentCol);
-            std::vector<Pt> hood;
-            hood.push_back(P(cx - r * 0.44, cy - r * 0.72)); hood.push_back(P(cx + r * 0.52, cy - r * 0.72));
-            hood.push_back(P(cx + r * 0.38, cy - r * 0.50)); hood.push_back(P(cx - r * 0.44, cy - r * 0.50));
-            polyline(hood, 3);
-            colour(g_inst, (uint8_t)holeCol);
-            vectorDisc(cx, cy - r * 0.11, r * 0.30, 12);
-            colour(g_inst, (uint8_t)accentCol);
-            vectorRing(cx, cy - r * 0.11, r * 0.30, r * 0.17, 12);
-        } else {
-            // Hollow frame for transparent HUD windshield (no black over fill)
-            const double t = fmax(2.2, r * 0.13);
-            const double x0 = cx - r * 0.44, y0 = cy - r * 0.50, w = r * 0.88, h = r * 0.78;
-            vectorRect(x0, y0, w, t); vectorRect(x0, y0 + h - t, w, t);
-            vectorRect(x0, y0, t, h); vectorRect(x0 + w - t, y0, t, h);
-            colour(g_inst, (uint8_t)accentCol);
-            vectorRect(x0, y0 - r * 0.20, w + r * 0.08, t);
-            vectorRing(cx, cy - r * 0.11, r * 0.25, fmax(1.0, r * 0.25 - t), 10);
+// Vector Yanosik category icons (hole-free 100x100 polygons from yanosik_icons.hpp, grouped by colour for fast MOST draw).
+void vectorYanosikIcon(int icon, double cx, double cy, double r, int accentCol, int bodyCol, int greyCol, bool restoreWhite) {
+    const int kCount = (int)(sizeof(yanicon::kIcons) / sizeof(yanicon::kIcons[0]));
+    if (icon <= 0 || icon >= kCount) return;
+    const yanicon::Icon& ic = yanicon::kIcons[icon];
+    if (!ic.count) return;
+    const double x0 = cx - r, y0 = cy - r, sc = (2.0 * r) / 200.0;
+    int curCol = -1;
+    for (unsigned i = 0; i < ic.count; ++i) {
+        const yanicon::Poly& pl = yanicon::kPolys[ic.first + i];
+        const int col = (pl.col == 0) ? greyCol : (pl.col == 1) ? bodyCol : accentCol;
+        if (col != curCol) { colour(g_inst, (uint8_t)col); curCol = col; }
+        std::vector<Pt> pts;
+        pts.reserve(pl.n);
+        for (unsigned j = 0; j < pl.n; ++j) {
+            const double px = x0 + (double)yanicon::kPts[pl.off + j * 2] * sc;
+            const double py = y0 + (double)yanicon::kPts[pl.off + j * 2 + 1] * sc;
+            pts.push_back(P(px, py));
         }
-    } else if (icon == kYanIconOpp) {
-        colour(g_inst, (uint8_t)bodyCol);
-        vectorRect(cx - r * 0.84, cy - r * 0.54, r * 1.68, r * 0.17);
-        vectorRect(cx - r * 0.84, cy - r * 0.54, r * 0.17, r * 1.14);
-        vectorRect(cx + r * 0.67, cy - r * 0.54, r * 0.17, r * 1.14);
-        std::vector<Pt> rl, rr;
-        rl.push_back(P(cx - r * 0.56, cy + r * 0.66)); rl.push_back(P(cx - r * 0.40, cy + r * 0.66));
-        rl.push_back(P(cx - r * 0.20, cy + r * 0.16)); rl.push_back(P(cx - r * 0.32, cy + r * 0.16));
-        polyline(rl, 3);
-        rr.push_back(P(cx + r * 0.40, cy + r * 0.66)); rr.push_back(P(cx + r * 0.56, cy + r * 0.66));
-        rr.push_back(P(cx + r * 0.32, cy + r * 0.16)); rr.push_back(P(cx + r * 0.20, cy + r * 0.16));
-        polyline(rr, 3);
-        colour(g_inst, (uint8_t)accentCol);
-        vectorRect(cx - r * 0.54, cy - r * 0.37, r * 0.32, r * 0.32);
-        vectorRect(cx + r * 0.22, cy - r * 0.37, r * 0.32, r * 0.32);
-        vectorRect(cx - r * 0.06, cy + r * 0.16, r * 0.12, r * 0.17);
-        vectorRect(cx - r * 0.07, cy + r * 0.43, r * 0.14, r * 0.23);
-    } else if (icon == kYanIconPolice) {
-        colour(g_inst, (uint8_t)bodyCol);
-        std::vector<Pt> base;
-        base.push_back(P(cx - r * 0.58, cy + r * 0.62)); base.push_back(P(cx + r * 0.58, cy + r * 0.62));
-        base.push_back(P(cx + r * 0.46, cy + r * 0.36)); base.push_back(P(cx - r * 0.46, cy + r * 0.36));
-        polyline(base, 3);
-        static const double kRayDeg[5] = { -155.0, -125.0, -90.0, -55.0, -25.0 };
-        const double hw = fmax(1.3, r * 0.06);
-        for (int i = 0; i < 5; ++i) {
-            const double a = kRayDeg[i] * M_PI / 180.0;
-            polyline(carrow::band(carrow::mk(cx + cos(a) * r * 0.56, cy - r * 0.04 + sin(a) * r * 0.56),
-                                  carrow::mk(cx + cos(a) * r * 0.88, cy - r * 0.04 + sin(a) * r * 0.88), hw));
-        }
-        colour(g_inst, (uint8_t)accentCol);
-        std::vector<Pt> dome;
-        dome.push_back(P(cx - r * 0.38, cy + r * 0.32)); dome.push_back(P(cx + r * 0.38, cy + r * 0.32));
-        dome.push_back(P(cx + r * 0.28, cy - r * 0.18)); dome.push_back(P(cx - r * 0.28, cy - r * 0.18));
-        polyline(dome, 3);
-        vectorDisc(cx, cy - r * 0.16, r * 0.28, 10);
-    } else if (icon == kYanIconCone) {
-        colour(g_inst, (uint8_t)accentCol);
-        vectorRect(cx - r * 0.66, cy + r * 0.52, r * 1.32, r * 0.18);
-        std::vector<Pt> cone;
-        cone.push_back(P(cx - r * 0.46, cy + r * 0.52)); cone.push_back(P(cx + r * 0.46, cy + r * 0.52));
-        cone.push_back(P(cx + r * 0.13, cy - r * 0.68)); cone.push_back(P(cx - r * 0.13, cy - r * 0.68));
-        polyline(cone, 3);
-        colour(g_inst, (uint8_t)bodyCol);
-        std::vector<Pt> b1, b2;
-        b1.push_back(P(cx - r * 0.24, cy - r * 0.22)); b1.push_back(P(cx + r * 0.24, cy - r * 0.22));
-        b1.push_back(P(cx + r * 0.19, cy - r * 0.44)); b1.push_back(P(cx - r * 0.19, cy - r * 0.44));
-        polyline(b1, 3);
-        b2.push_back(P(cx - r * 0.37, cy + r * 0.24)); b2.push_back(P(cx + r * 0.37, cy + r * 0.24));
-        b2.push_back(P(cx + r * 0.32, cy + r * 0.02)); b2.push_back(P(cx - r * 0.32, cy + r * 0.02));
-        polyline(b2, 3);
-    } else {
-        vectorAlert(cx, cy, r, holeCol < 0, accentCol, holeCol >= 0 ? holeCol : accentCol, holeCol >= 0 ? bodyCol : -1);
+        polyline(pts, 3);
     }
     if (restoreWhite) colour(g_inst, kHudWhite);
 }
@@ -1638,10 +1557,10 @@ void badges(BadgePlace at, bool lanes, int limit, bool alert, int yanIcon = kYan
         const bool xf = g_tuneXf;
         g_tuneXf = false;
         if (centerIcon && yanIcon != kYanIconNone) {
-            vectorYanosikIcon(yanIcon, 80, 82, 52, alert ? k6waRed : k6waWhite, k6waWhite, k6waBlack, false);
+            vectorYanosikIcon(yanIcon, 80, 82, 52, alert ? k6waRed : k6waWhite, k6waWhite, k6waWhite, false);
         } else if (alert && g_tune.alertR > 0) {
-            if (yanIcon != kYanIconNone && yanIcon != kYanIconTri)
-                vectorYanosikIcon(yanIcon, g_tune.alertX, g_tune.alertY, g_tune.alertR, k6waRed, k6waWhite, k6waBlack, false);
+            if (yanIcon != kYanIconNone)
+                vectorYanosikIcon(yanIcon, g_tune.alertX, g_tune.alertY, g_tune.alertR, k6waRed, k6waWhite, k6waWhite, false);
             else
                 vectorAlert(g_tune.alertX, g_tune.alertY, g_tune.alertR, false, k6waRed, k6waBlack, k6waWhite);
         }
@@ -1660,10 +1579,10 @@ void badges(BadgePlace at, bool lanes, int limit, bool alert, int yanIcon = kYan
     } else if (at == kOnMirror) {
         if (limit > 0) vectorSign(18, 49, 16, limit, false);
         if (centerIcon && yanIcon != kYanIconNone)
-            vectorYanosikIcon(yanIcon, 64, 51, 26, kHudWhite, kHudWhite, -1, false);
+            vectorYanosikIcon(yanIcon, 64, 51, 26, kHudWhite, kHudWhite, kHudWhite, false);
         else if (alert) {
-            if (yanIcon != kYanIconNone && yanIcon != kYanIconTri)
-                vectorYanosikIcon(yanIcon, 102, 49, 13, kHudWhite, kHudWhite, -1, false);
+            if (yanIcon != kYanIconNone)
+                vectorYanosikIcon(yanIcon, 102, 49, 13, kHudWhite, kHudWhite, kHudWhite, false);
             else
                 vectorAlert(102, 49, 12, false);
         }
@@ -1671,20 +1590,20 @@ void badges(BadgePlace at, bool lanes, int limit, bool alert, int yanIcon = kYan
         // colour HUD with lanes: stay left of kHudBadgeLaneRow's leftmost lane (x 58..70 at 5+ lanes)
         if (limit > 0) vectorSign(40.5, 103, 14, limit, true);
         if (alert) {
-            if (yanIcon != kYanIconNone && yanIcon != kYanIconTri)
-                vectorYanosikIcon(yanIcon, 40.5, limit > 0 ? 74 : 103, limit > 0 ? 13.0 : 14.5, kHudAmber, kHudWhite, -1, true);
+            if (yanIcon != kYanIconNone)
+                vectorYanosikIcon(yanIcon, 40.5, limit > 0 ? 74 : 103, limit > 0 ? 13.0 : 14.5, kHudAmber, kHudWhite, kHudGrey, true);
             else
                 vectorAlert(40.5, limit > 0 ? 74 : 103, limit > 0 ? 12.2 : 13.5, true);
         }
     } else {
         if (centerIcon && yanIcon != kYanIconNone) {
-            vectorYanosikIcon(yanIcon, 92, 54, 34, alert ? kHudAmber : kHudWhite, kHudWhite, -1, true);
-            if (limit > 0) vectorSign(44, 100, 18, limit, true);
+            vectorYanosikIcon(yanIcon, 84, 78, 42, alert ? kHudAmber : kHudWhite, kHudWhite, kHudGrey, true);
+            if (limit > 0) vectorSign(168, 78, 24, limit, true);
         } else {
             if (limit > 0) vectorSign(44, 100, 18, limit, true);
             if (alert) {
-                if (yanIcon != kYanIconNone && yanIcon != kYanIconTri)
-                    vectorYanosikIcon(yanIcon, limit > 0 ? 80 : 44, 100, 16, kHudAmber, kHudWhite, -1, true);
+                if (yanIcon != kYanIconNone)
+                    vectorYanosikIcon(yanIcon, limit > 0 ? 80 : 44, 100, 16, kHudAmber, kHudWhite, kHudGrey, true);
                 else
                     vectorAlert(limit > 0 ? 80 : 44, 100, 15, true);
             }
