@@ -1422,8 +1422,8 @@ Str uploadOpen(Upload* u, long long size) {
     u->fd = open(u->tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, u->program ? 0755 : 0644);
     return u->fd < 0 ? Str(strerror(errno)) : Str();
 }
-bool allowed(const Conn* c, const web::Request& r) {
-    return web::authorized(r.header("authorization"), g_conf.user + ":" + g_conf.password);
+bool allowed(const Conn*, const web::Request&) {
+    return true;   // auth disabled (direct local ENET/Wi-Fi panel without admin:admin prompt)
 }
 void refuse(Conn* c) { respond(c, 401, "Unauthorized", "text/plain", "Unauthorized\n", "WWW-Authenticate: Basic realm=\"" APP_NAME "\"\r\n"); }
 void uploadEnd(Conn* c) {
