@@ -1057,7 +1057,7 @@ static int yan_ocr_distance_row(int roi_w, int x0, int x1, int y0, int y1,
         const int bh = boxes[i].y1 - boxes[i].y0 + 1;
         const float cap_r = (float)bh / (float)max_bh;
         const int is_sep = (!seen_space && cap_r < 0.48f && boxes[i].y0 >= y0 + (y1 - y0) / 2);
-        const int gap_lim = prev_was_sep ? (max_bh * 55 / 100) : space_gap;
+        const int gap_lim = prev_was_sep ? (max_bh * 68 / 100) : space_gap;
         if (!is_sep && prev_r >= 0 && boxes[i].x0 - prev_r > gap_lim) {
             if (seen_space) break;
             txt[len++] = ' ';
@@ -1084,11 +1084,26 @@ static int yan_ocr_distance_row(int roi_w, int x0, int x1, int y0, int y1,
     txt[len] = '\0';
     const float mean_sc = n > 0 ? sc_sum / (float)n : 0.0f;
     if (score_out) *score_out = mean_sc;
-    return n >= 2 && yan_read_distance(txt, meters_out);
+    if (n >= 2 && yan_read_distance(txt, meters_out)) return 1;
+    /* Handle small-font 'm' split or dropped after 'k' (e.g. "1,7 k" / "1,7 kmm" -> "1,7 km") */
+    if (n >= 2 && seen_space) {
+        char norm[24];
+        int nl = 0, in_u = 0;
+        for (int i = 0; i < len && nl < 22; ++i) {
+            if (txt[i] == ' ') in_u = 1;
+            if (in_u && nl > 0 && norm[nl - 1] == txt[i]) continue;
+            norm[nl++] = txt[i];
+        }
+        if (nl >= 2 && norm[nl - 2] == ' ' && norm[nl - 1] == 'k')
+            norm[nl++] = 'm';
+        norm[nl] = '\0';
+        if (yan_read_distance(norm, meters_out)) return 1;
+    }
+    return 0;
 }
 
-static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp,
-                               int uvstride, int w, int h, struct yan_popup_reading* out)
+static void yan_read_fullscreen_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp,
+                                          int uvstride, int w, int h, struct yan_popup_reading* out)
 {
     memset(out, 0, sizeof(*out));
     out->dist_m = -1;
@@ -1413,6 +1428,145 @@ static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up
         out->limit_kmh = yan_detail_read_speed_limit(detail_buf);
         out->section_len_m = yan_detail_read_section_length_m(detail_buf);
     }
+}
+
+/* CarPlay Dashboard (split-screen) vertical alert pill on right edge of Yanosik map card:
+ * Colored icon circle (x ~ 0.556..0.598, y ~ 0.392..0.508) over a dark pill body with white
+ * distance text (e.g. "1.7 km" / "450 m") and direction arrow underneath. */
+static void yan_read_dashboard_pill_yuv(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp,
+                                        int uvstride, int w, int h, struct yan_popup_reading* out)
+{
+    if (!yp || !up || !vp || w < 640 || h < 240) return;
+    if (!yan_wk_ensure()) return;
+
+    const int crop_x = yan_clamp_int((int)(w * 0.530f), 0, w - 1);
+    const int crop_y = yan_clamp_int((int)(h * 0.340f), 0, h - 1);
+    int roi_w = (int)(w * 0.095f);
+    int roi_h = (int)(h * 0.350f);
+    if (roi_h > YAN_ROI_MAX_H) roi_h = YAN_ROI_MAX_H;
+    if (crop_x + roi_w > w) roi_w = w - crop_x;
+    if (crop_y + roi_h > h) roi_h = h - crop_y;
+    if (roi_w < 24 || roi_h < 48 || roi_w > YAN_ROI_MAX_W || roi_h > YAN_ROI_MAX_H) return;
+
+    /* 1. Find dominant chromatic icon circle in upper 70% of ROI */
+    const int scan_h = (int)(roi_h * 0.70f);
+    int col_cnt[7] = {0, 0, 0, 0, 0, 0, 0};
+    int col_x0[7], col_y0[7], col_x1[7], col_y1[7];
+    for (int c = 0; c < 7; ++c) {
+        col_x0[c] = roi_w; col_y0[c] = roi_h; col_x1[c] = -1; col_y1[c] = -1;
+    }
+    for (int y = 0; y < scan_h; ++y) {
+        for (int x = 0; x < roi_w; ++x) {
+            int r, g, b;
+            yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
+            const int c = yan_classify_icon_color(r, g, b);
+            if (c >= YAN_COLOR_YELLOW && c <= YAN_COLOR_RED) {
+                ++col_cnt[c];
+                if (x < col_x0[c]) col_x0[c] = x;
+                if (x > col_x1[c]) col_x1[c] = x;
+                if (y < col_y0[c]) col_y0[c] = y;
+                if (y > col_y1[c]) col_y1[c] = y;
+            }
+        }
+    }
+
+    int best_c = YAN_COLOR_UNKNOWN, best_n = 0;
+    for (int c = YAN_COLOR_YELLOW; c <= YAN_COLOR_RED; ++c) {
+        if (col_cnt[c] > best_n) { best_n = col_cnt[c]; best_c = c; }
+    }
+    if (best_c == YAN_COLOR_UNKNOWN) return;
+
+    const int cx0 = col_x0[best_c], cy0 = col_y0[best_c];
+    const int cx1 = col_x1[best_c], cy1 = col_y1[best_c];
+    const int cw = cx1 - cx0 + 1, ch = cy1 - cy0 + 1;
+    if (cw < (int)(w * 0.028f) || cw > (int)(w * 0.070f)) return;
+    if (ch < (int)(h * 0.075f) || ch > (int)(h * 0.180f)) return;
+    if (best_n * 4 < cw * ch) return; /* >= 25% colored fill inside circle bbox */
+
+    /* Require bright white glyph pixels inside the colored circle */
+    int white_in = 0;
+    for (int y = cy0; y <= cy1; ++y) {
+        for (int x = cx0; x <= cx1; ++x) {
+            int r, g, b;
+            yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
+            if (yan_rgb_luma(r, g, b) > 180 && yan_rgb_chroma(r, g, b) < 55) ++white_in;
+        }
+    }
+    if (white_in * 25 < cw * ch) return; /* >= 4% white pictogram inside icon */
+
+    /* 2. Verify dark vertical pill body directly below the circle */
+    const int px0 = yan_clamp_int(cx0 - 3, 0, roi_w - 1);
+    const int px1 = yan_clamp_int(cx1 + 3, px0 + 1, roi_w - 1);
+    const int py0 = yan_clamp_int(cy1 + 1, 0, roi_h - 1);
+    const int py1 = yan_clamp_int(cy1 + (int)(h * 0.165f), py0 + 1, roi_h - 1);
+    int dark_px = 0, pill_area = (px1 - px0 + 1) * (py1 - py0 + 1);
+    for (int y = py0; y <= py1; ++y) {
+        for (int x = px0; x <= px1; ++x) {
+            int r, g, b;
+            yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
+            if (yan_rgb_luma(r, g, b) < 60 && yan_rgb_chroma(r, g, b) < 40) ++dark_px;
+        }
+    }
+    if (pill_area <= 0 || dark_px * 100 < pill_area * 45) return;
+
+    /* 3. Extract white distance text band directly below circle */
+    const int dy0 = py0;
+    const int dy1 = yan_clamp_int(cy1 + (int)(h * 0.095f), dy0 + 4, roi_h);
+    yan_mask_clear_rect(g_yan_wk->norm, roi_w, px0, dy0, px1 + 1, dy1);
+    int row_hits[YAN_ROI_MAX_H];
+    memset(row_hits, 0, sizeof(row_hits));
+    for (int y = dy0; y < dy1; ++y) {
+        for (int x = px0; x <= px1; ++x) {
+            int r, g, b;
+            yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
+            if (yan_rgb_chroma(r, g, b) > 55) continue;
+            const int v = yan_clamp_int((yan_rgb_luma(r, g, b) - 45) * 255 / 180, 0, 255);
+            g_yan_wk->norm[y * roi_w + x] = (uint8_t)v;
+            if (v >= 115) ++row_hits[y];
+        }
+    }
+
+    int by0 = -1, by1 = -1;
+    for (int y = dy0; y < dy1; ++y) {
+        if (row_hits[y] >= 2) {
+            if (by0 < 0) by0 = y;
+            by1 = y + 1;
+        } else if (by0 >= 0 && y - by1 >= 2) {
+            break;
+        }
+    }
+    if (by0 < 0 || by1 - by0 < 4) return;
+
+    int dist_m = -1;
+    float sc = 0.0f;
+    char dbuf[YAN_MAX_TEXT_LEN + 1];
+    dbuf[0] = '\0';
+    if (!yan_ocr_distance_row(roi_w, px0, px1 + 1, by0, by1, &dist_m, &sc) || dist_m <= 0) {
+        if (yan_ocr_text_row(roi_w, px0, px1 + 1, by0, by1, dbuf, sizeof(dbuf)))
+            (void)yan_read_distance(dbuf, &dist_m);
+    }
+    if (dist_m <= 0) return;
+
+    const char* cat = yan_category_from_color(best_c);
+    if (!cat || !cat[0]) cat = "other";
+
+    out->valid = 1;
+    out->night = 1;
+    out->layout = 3;
+    out->icon_color = best_c;
+    out->dist_m = dist_m;
+    out->score = sc;
+    snprintf(out->category, sizeof(out->category), "%s", cat);
+    snprintf(out->title_raw, sizeof(out->title_raw), "%s", yan_label_pl(cat));
+    if (dbuf[0]) snprintf(out->detail_raw, sizeof(out->detail_raw), "%s", dbuf);
+}
+
+static void yan_read_popup_yuv(const uint8_t* yp, int ystride, const uint8_t* up, const uint8_t* vp,
+                               int uvstride, int w, int h, struct yan_popup_reading* out)
+{
+    yan_read_fullscreen_popup_yuv(yp, ystride, up, vp, uvstride, w, h, out);
+    if (!out->valid)
+        yan_read_dashboard_pill_yuv(yp, ystride, up, vp, uvstride, w, h, out);
 }
 
 /* ---- 2-frame debounce + Vehicle-speed dead-reckoning tracker ------------------------ */
