@@ -44,9 +44,9 @@ The shared service:
   service refuses to overwrite a slot marked `unproven` with the exact same staged `version` (keeping `unproven`
   intact), and `install auto` skips re-installing the same version over an already valid selected slot (unless
   upgrading from non-SRM to SRM).
-- `uninstall`: removes `/var/opt/sys/srm.cfg` first (so a later boot never preloads a missing guard), then the guard
-  and legacy hook, then `Plugins/NbtAndroidAuto`, `NbtAndroidAutoRT`, and finally the staging directory with the
-  request, followed by `sync()`. No reboot is required for the current boot: the service runs before the plugin is
+- `uninstall`: removes `/var/opt/sys/srm.cfg` first if it names our guard (so a later boot never preloads a missing
+  guard; any other `srm.cfg`, e.g. HU Tool's for SSH on port 31, stays), then the guard and legacy hook, then
+  `Plugins/NbtAndroidAuto`, `NbtAndroidAutoRT`, and finally the staging directory with the request, followed by `sync()`. No reboot is required for the current boot: the service runs before the plugin is
   loaded, and the next boot has no SRM/plugin files.
 
 After an install the target slot is fresh: no `proven`, no `unproven`; the guard/loader marks it `unproven` when it
@@ -87,7 +87,8 @@ The guard's constructor runs before `HmiMain3D`'s `main()`:
    and the slot is not tried again; a proven slot stays proven), writes `/fs/ram3/nbt-aa-srm` (`slot=<x>`) so the loader and plugin know SRM is running, then `dlopen`s
    the chosen slot's own `slot-<x>/libnbt_aa_hook.so` and calls its exported `nbt_aa_hook_start(slot, slot_dir)`.
    A slot that already has `proven` is not marked `unproven`; proven stays proven. No slot/disabled checks are
-   repeated in the hook;
+   repeated in the hook. The early 2012 software (`NBT_C12341I`) starts `HmiMain3D` 3 s before it mounts `/fs/ram3`:
+   the guard goes on without the marker there, and the hook's worker writes it as soon as `/fs/ram3` takes it;
 5. if `dlopen` or `dlsym` fails, it removes `/fs/ram3/nbt-aa-srm` and leaves `unproven` on a non-proven slot so the
    other slot is tried next boot; if `nbt_aa_hook_start` cleanly returns 0 (e.g. build scanner mismatch), it removes
    `/fs/ram3/nbt-aa-srm` and undoes an `unproven` mark made here so switching `srm-mode` or using the coded loader can
@@ -98,7 +99,7 @@ The loader (`aa_loader.c`) and plugin (`aa_entry_plugin.cpp`) see `/fs/ram3/nbt-
 guard's slot instead of the normal slot selection/validity check (the guard created `unproven` if the slot was not proven), and the
 plugin's `slotFind()` reads the SRM marker instead of `/fs/ram3/nbt-aa-slot-info`. Without the marker, both behave
 as before. The hook's log is `/var/opt/hmi/data/rw/NbtAndroidAutoRT/logs/srm-hook.log` (fallback
-`/fs/ram3/nbt-aa-srm-hook.log`).
+`/dev/shmem/nbt-aa-srm-hook.log`).
 
 The mode is read from `/var/opt/hmi/data/rw/NbtAndroidAutoRT/srm-mode`: `1` or `coding` selects avenue 1; absent,
 `2` or `direct` selects avenue 2 (the default).

@@ -904,7 +904,7 @@ static void lists(struct link* l, const unsigned char* p, unsigned n)
 
 /* nbt_knob's commands for the iPhone (/fs/ram3/nbt-cp-cmd, one line; taken by the first link that reads it):
  *   dial <number>   InitiateCall (415a): 0 type 0 (a destination), 1 the number, 2 service 1 (telephony)
- *   end             EndCall (415c): 0 the call's UUID, 1 action 0 (end / decline)
+ *   end             EndCall (415c): 0 action 0 (end / decline), 1 the call's UUID
  *   redial          InitiateCall (415a): 0 type 2 (redial)
  * Checked every loop round (at most 300 ms) on a link that has started, never with the basic identification. */
 static void commands(struct link* l)
@@ -940,8 +940,8 @@ static void commands(struct link* l)
             say("%s: EndCall asked, but no call known", l->name);
             return;
         }
-        at = prm(b, 0, 0, g_call.uuid, g_call.uuid_n);
-        at = prm_u8(b, at, 1, 0);
+        at = prm_u8(b, 0, 0, 0);
+        at = prm(b, at, 1, g_call.uuid, g_call.uuid_n);
         say("%s: EndCall (nbt_knob, the cluster's list)", l->name);
         csm_send(l, 0x415c, b, at);
     } else
@@ -1587,12 +1587,14 @@ static void link_in(struct link* l)
     }
 }
 
+static volatile int g_bluetooth;   /* its link: 1 = running, 2 = and the only one, the tunnel was not used */
+
 int iap2_run(const struct iap2_io* io, const struct iap2_carplay* cp, int mode)
 {
     static const unsigned char marker[6] = {0xff, 0x55, 0x02, 0x00, 0xee, 0x10};
     struct link* l = (struct link*)calloc(1, sizeof(struct link));
     const long long t0 = ms_now();
-    int r;
+    int r, unused = 0;
     if (!l)
         return -1;
     l->io = io;
@@ -1609,6 +1611,8 @@ int iap2_run(const struct iap2_io* io, const struct iap2_carplay* cp, int mode)
         free(l);
         return -1;
     }
+    if (mode == IAP2_BLUETOOTH)
+        g_bluetooth = 1;
     while (!g_stop && !l->failed && !usb_gone()) {
         unsigned char b[16384];
         const int n = io->read(io->ctx, b, sizeof(b), (unsigned)location_wait(&l->loc, 300));
@@ -1659,6 +1663,8 @@ int iap2_run(const struct iap2_io* io, const struct iap2_carplay* cp, int mode)
         }
         if (!l->identified && now - t0 > 60000) {
             say("%s: no identification within 60 s", l->name);
+            if (mode == IAP2_TUNNEL && g_bluetooth)
+                g_bluetooth = unused = 2;   /* the iPhone stays there: what that link wrote stays until its own end */
             break;
         }
         if (l->refused && now - l->refused_at >= 1000) {   /* bt_phone: ticked in the menu meanwhile */
@@ -1717,7 +1723,7 @@ int iap2_run(const struct iap2_io* io, const struct iap2_carplay* cp, int mode)
     say("%s: over (identification %s, authentication %s, %d CarPlay start(s))", l->name,
         l->identified ? "accepted" : "not accepted", l->authenticated ? "succeeded" : "not succeeded",
         l->carplay_sent);
-    if (mode != IAP2_BLUETOOTH) {
+    if (mode == IAP2_BLUETOOTH ? g_bluetooth == 2 : !unused) {
         flag_clear("/fs/ram3/nbt-aa-media");
         unlink(NAV_STATE);
         g_rg.active = 0;
@@ -1730,6 +1736,8 @@ int iap2_run(const struct iap2_io* io, const struct iap2_carplay* cp, int mode)
         memset(&g_fav, 0, sizeof(g_fav));
         g_np.written[0] = 0;
     }
+    if (mode == IAP2_BLUETOOTH)
+        g_bluetooth = 0;
     /* a phone refused on the car's Bluetooth: no CarPlay coming, start again */
     r = (l->authenticated && !l->start_timed_out && !(l->refused && mode == IAP2_BLUETOOTH)) ? 0 : -1;
     while (l->queued)

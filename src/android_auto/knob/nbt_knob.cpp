@@ -4,7 +4,7 @@
 // Observe-only: it registers one DSI client on the MOST server and receives COPIES of the controller's status messages
 // (FBlock 0xE5). Nothing is sent to the controller but "pad on" (padIfNeeded); the HMI keeps receiving every event.
 // The MOST/DSI client and the decoder are the NBT-AAD reference code (src/android_auto/knob/ref, PolyForm Noncommercial,
-// notices kept), adapted for this NBT: libsys_dsi_colibry.so.3, MOSTSubSystemIntel.DSYSMOSTServer 4.4.
+// notices kept), adapted for this NBT: libsys_dsi_colibry.so.3, MOSTSubSystemIntel.DSYSMOSTServer 4.3.
 //
 // Mapping wanted by the user (2026-11-06):
 //   turn            -> AA rotary (keycode 65536, delta)   = focus forward / back in Android Auto
@@ -557,8 +557,12 @@ bool carPlaySession() { return stateHas("kind=carplay"); }
 // directory per 20 ms instead, for all of them. A flag whose answer differs from its last one is looked up by its path
 // before the change counts, so an entry missed in a read (renamed during it) never makes a false transition. Our own
 // writes to such a flag call flagsChanged(). Only for the main loop's flags: the callback threads' look-ups stay by path.
+// That read was still most of what the car's RAM disk driver used (io-fs-media-qdb, 3 % of the CPU), so now it waits for
+// a new time stamp of the directory (each file made, renamed or removed gives one). The stamp counts whole seconds: one
+// from the running second doesn't count as seen. After 1 s it is read in any case (seen on one version of the driver).
 pthread_mutex_t g_flagsMx = PTHREAD_MUTEX_INITIALIZER;
-long long g_flagsReadMs = -1000;
+long long g_flagsReadMs = -1000, g_flagsFullMs = -1000;
+time_t g_flagsStamp = -1;
 bool g_flagsOk = false;          // the read got the whole directory
 char g_flagsNames[4096];         // "\n<name>\n<name>\n..."
 struct FlagLast { const char* path; bool has; };
@@ -568,15 +572,27 @@ int g_flagsLastN = 0;
 void flagsChanged() {
     pthread_mutex_lock(&g_flagsMx);
     g_flagsReadMs = -1000;
+    g_flagsStamp = -1;
     pthread_mutex_unlock(&g_flagsMx);
+}
+
+bool flagsNew(long long now) {   // under g_flagsMx
+    static const int dir = open("/fs/ram3", O_RDONLY);
+    struct stat st;
+    const time_t t = time(0);   // before the stamp
+    if (fstat(dir, &st) != 0) st.st_mtime = t;
+    g_flagsReadMs = now;
+    if (st.st_mtime == g_flagsStamp && now - g_flagsFullMs < 1000) return false;
+    g_flagsStamp = st.st_mtime < t ? st.st_mtime : -1;
+    g_flagsFullMs = now;
+    return true;
 }
 
 bool flagHas(const char* path) {   // path: /fs/ram3/<name>
     if (strncmp(path, "/fs/ram3/", 9) != 0) return access(path, F_OK) == 0;
     pthread_mutex_lock(&g_flagsMx);
     const long long now = nowMs();
-    if (now - g_flagsReadMs >= 20) {
-        g_flagsReadMs = now;
+    if (now - g_flagsReadMs >= 20 && flagsNew(now)) {
         g_flagsOk = false;
         if (DIR* d = opendir("/fs/ram3")) {
             size_t used = 0;
@@ -2793,13 +2809,14 @@ void playSwitchIfNeeded(nbt::most::Client& most) {
     const long long now = nowMs();
     if (now < g_mediaNextCheck) return;
     g_mediaNextCheck = now + 200;
+    if (!sessionRunning()) { g_prevMedia = 0; return; }   // it plays elsewhere; still playing when its session opens: switch
     // Google Assistant (2026-11-20): its reply plays over b8 (aa_media_out) without a source switch; a "playing" that
     // starts during the voice session (music asked for) is taken once the session is over
     if (access(kVoice, F_OK) == 0) return;
     const int st = mediaState(), prev = g_prevMedia;
     g_prevMedia = st;
     if (prev < 0 || st != 2 || prev == 2) return;                // only the change to "playing"
-    if (g_lastSource == -1 || g_lastSource == (int)g_auxSource || !sessionRunning()) return;   // -2 (no source): switch
+    if (g_lastSource == -1 || g_lastSource == (int)g_auxSource) return;   // -2 (no source): switch
     printf("[Source] phone plays while the source is %02X\n", g_lastSource < 0 ? 0xFF : g_lastSource);
     requestSource(most, g_auxSource);
 }
@@ -2878,6 +2895,9 @@ void restoreSourceIfNeeded(nbt::most::Client& most) {
 // Latest values go to /fs/ram3/nbt-aa-tripkombi (key=value lines) whenever one changes. NBT_TRIP=0 off.
 const char* const kTripKombi = "/fs/ram3/nbt-aa-tripkombi";
 pthread_mutex_t g_tripMx = PTHREAD_MUTEX_INITIALIZER;
+// the cluster's address: 0102 in two F25s, where 0101 is another device (T3GGS, discussion 287). Only the cluster
+// sends E0/00 Status, from the first seconds on
+volatile uint16_t g_kombi = 0x0101;
 int g_tripStartH = -1, g_tripStartM = -1, g_tripHours = -1, g_tripMin = -1, g_tripKm = -1, g_tripCons = -1, g_tripSpeed = -1;
 bool g_tripDirty = false;
 bool g_trip = true;
@@ -2910,7 +2930,8 @@ void onTripStatus(const nbt::most::View& m, void*) {
             printf("%s\n", line);
         }
     }
-    if (m.src != 0x0101 || m.op != 0xC) return;
+    if (m.op != 0xC) return;
+    g_kombi = m.src;
     pthread_mutex_lock(&g_tripMx);
     if (m.fkt == 0x509 && m.len >= 10) {
         setTrip(g_tripSpeed, kombiVal(be16(m.data + 4), 0xFFD));
@@ -3064,7 +3085,7 @@ void onVolume(const nbt::most::View& m, void*) {
 void tripIfNeeded(nbt::most::Client& most) {
     if (!g_trip || most.state() != nbt::most::kUp) return;
     const long long now = nowMs();
-    // Poll KOMBI (0x0101) only while CarPlay / Android Auto is on screen, the trip overlay is enabled, and the HMI
+    // Poll KOMBI only while CarPlay / Android Auto is on screen, the trip overlay is enabled, and the HMI
     // plugin is up; unconditional MOST Get polling while idle / locked can keep KOMBI and the MOST ring awake.
     if (now >= g_tripNextGet && aaActive() && access("/fs/ram3/nbt-aa-panel-off", F_OK) != 0 &&
         access("/fs/ram3/nbt-aa-hmi-down", F_OK) != 0) {
@@ -3073,7 +3094,7 @@ void tripIfNeeded(nbt::most::Client& most) {
         for (size_t i = 0; i < 3; ++i) {
             nbt::most::Msg q;
             q.txType = 0; q.varTag = 1; q.varVal = 0;
-            q.dst = 0x0101; q.src = (uint16_t)most.deviceId(); q.fblock = 0xE0; q.inst = 0x00; q.fkt = fkts[i]; q.opType = 0x1;
+            q.dst = g_kombi; q.src = (uint16_t)most.deviceId(); q.fblock = 0xE0; q.inst = 0x00; q.fkt = fkts[i]; q.opType = 0x1;
             q.hdrTag = 0xFFFFu;
             most.send(q);
         }
@@ -3200,11 +3221,11 @@ bool sessionPictureReady() {
 void favouritesIfNeeded(nbt::most::Client& most) {
     const long long now = nowMs();
     if (now < g_favNextCheck) return;
-    g_favNextCheck = now + 200;                     // native_service writes "running" as soon as a session starts
+    g_favNextCheck = now + 200;
     char buf[160];
     stateText(buf, sizeof(buf));
     if (!strstr(buf, "state=running")) return;
-    if (!sessionPictureReady()) return;             // wait for the first picture (wireless stays "running" while waiting)
+    if (!sessionPictureReady()) return;             // wait for the first picture
     const char* sp = strstr(buf, "session=");
     const unsigned session = sp ? (unsigned)strtoul(sp + 8, 0, 10) : 0;
     static bool taken = false;   // this nbt_knob took session takenNo already (only it writes kSessionDone)
@@ -3685,7 +3706,7 @@ int probe() {
 //   A list closes 5 s after the last action (the track list and call screens: see above).
 // The HMI keeps sending its own lists for the same keys (PHONE: "Connect telephone", the roller: its media list) and
 // closes them 3-4 s later; the cluster shows the last one it got. So nbt_knob subscribes to the HMI's FBlock CA
-// (notification SetAll at 2020..202F, as nbt_knob --notify; every 10 s until the HMI answers) and sends its list again
+// (notification SetAll at 2010..202F, as nbt_knob --notify; every 10 s until the HMI answers) and sends its list again
 // 40 ms after each list or close of the HMI's while one of ours is up (the track list closes with the HMI's instead).
 // The HMI's position updates (C03) are left alone.
 namespace {
@@ -3776,7 +3797,7 @@ std::string rt(const char* name) { return std::string(kRt) + name; }
 void send(nbt::most::Client& most, uint16_t fkt, const std::vector<uint8_t>& d, uint32_t tx) {
     nbt::most::Msg m;
     m.txType = tx; m.varTag = 1; m.varVal = 0; m.hdrTag = 0xFFFFu;
-    m.dst = 0x0101; m.src = (uint16_t)most.deviceId(); m.fblock = 0xCA; m.inst = 0x00; m.fkt = fkt; m.opType = 0xC;
+    m.dst = g_kombi; m.src = (uint16_t)most.deviceId(); m.fblock = 0xCA; m.inst = 0x00; m.fkt = fkt; m.opType = 0xC;
     m.data = d;
     most.send(m);
 }
@@ -4065,6 +4086,14 @@ void act(nbt::most::Client& most, const std::string& a) {
         show(most, "alternative position");
     }
 }
+// in the iPhone's call, its list closed: a push or a turn brings it back. iDrive gets the roller too and answered a turn
+// with its own track list (dontpannic88, discussion 40): ours goes over it, as the track list does (onTurn).
+void callAgain(nbt::most::Client& most, const char* why) {
+    if ((g_call.st != 4 && g_call.st != 5) || !telModeOn() || !carPlaySession()) return;
+    callList();
+    show(most, why);
+    if (!g_hmiHeard) g_cur.againAt = nowMs() + kAgainMs;
+}
 // dir +1 a step down (0x7e: the focus one row down), -1 up. In a list (the track list too, user 2026-12-03) it moves
 // the focus. With none open (or "Call ended"): the track list with the focus on the arrow of that direction (up:
 // next, the top row; down: previous, the bottom one), no skip (user 2026-12-04: a turn is a glance at the title; a
@@ -4076,7 +4105,7 @@ void onTurn(nbt::most::Client& most, int dir) {
         extend();
         return;
     }
-    if (callNow()) return;   // no track skips during the iPhone's call
+    if (callNow()) { callAgain(most, "turn"); return; }   // no track skips during the iPhone's call
     if (!wheelAllowed(dir > 0 ? "WHEEL_DOWN" : "WHEEL_UP")) return;
     if (trackList()) {
         mediaList(dir > 0 ? 3 : 1);
@@ -4095,11 +4124,8 @@ void onPush(nbt::most::Client& most) {
         act(most, a);
         return;
     }
-    if (g_call.st == 4 || g_call.st == 5) {   // in a call: its list again
-        if (telModeOn() && carPlaySession()) { callList(); show(most, "push"); }
-        return;
-    }
-    if (callNow() || g_cur.kind == kRing || g_cur.kind == kDial) return;
+    if (callNow()) { callAgain(most, "push"); return; }
+    if (g_cur.kind == kRing || g_cur.kind == kDial) return;
     if (!wheelAllowed("WHEEL_PUSH")) return;
     if (trackList()) { mediaList(2); show(most, "push"); return; }
     mediaKey(g_wheelPush, "WHEEL_PUSH");
@@ -4155,9 +4181,11 @@ void callPoll(nbt::most::Client& most) {
     }
 }
 
+// the HMI's device number differs by car and boot: 2020..2026 in most logs, 201E / 201F in some. Asked from 2020 up only, those
+// never answered (bartekbilin, discussion 40: a turn while it rang left iDrive's music list over Accept / Reject)
 void subscribe(nbt::most::Client& most, bool set) {
     const uint16_t me = (uint16_t)most.deviceId();
-    for (unsigned dev = 0x2020; dev <= 0x202F; ++dev) {
+    for (unsigned dev = 0x2010; dev <= 0x202F; ++dev) {
         if (!set && g_hmiDev && dev != g_hmiDev) continue;
         nbt::most::Msg m;
         m.txType = 0; m.varTag = 1; m.varVal = 0; m.hdrTag = 0xFFFFu;

@@ -167,11 +167,12 @@ Actions > Secrets):
 | `VM_ARCHIVE_URL` | where `local.7z` is downloaded from (the name is from when it held a VM disk) |
 | `RES_7Z_PASSWORD` | its password |
 
-On the default branch the workflow also publishes a release `v<date>.<run number>-<first 8 characters of the commit>`:
+On the default branch the workflow also publishes a pre-release `v<date>.<run number>-<first 8 characters of the commit>`:
 the Windows installer `NBT-AndroidAuto-Installer-<version>.exe` (one file, the payload inside; built with
 `installer/build_windows.ps1`), the Python installer (`nbt_aa_installer.py`, `requirements.txt`, its README and
 the `payload/` made by `installer/make_payload.py --built`) as one ZIP, and `SHA256SUMS.txt`. The description links every commit since the previous release of the workflow.
-GitHub adds the source archives to every release itself.
+GitHub adds the source archives to every release itself. Once a pre-release has proven itself in a few cars, one of us
+makes it the latest release: **Edit** on its page, untick **Set as a pre-release**, tick **Set as the latest release**.
 
 The workflow runs on pushes and by hand ("Run workflow"), never for pull requests, so other people's code never gets
 the secrets.
@@ -387,8 +388,8 @@ the offline TLS and protocol tests (simulated phone) in the VM.
 
 ## Testing the F15 / F11 colour windscreen HUD
 
-Some 6WA cars (an F15 and an F11 with the colour windscreen HUD, an F10 2012 in the cluster itself) draw from other MOST
-areas than the standard 6WA cluster (`docs/CLUSTER-GUIDANCE.md`). For a manual test, use `nbt_cluster --f15-hud --demo --seconds 20`
+6WA-full cars (an F15 and an F11 with the colour windscreen HUD, an F10 2012 in the cluster itself) draw from other MOST
+areas than the 6WA-extended cluster (`docs/CLUSTER-GUIDANCE.md`). For a manual test, use `nbt_cluster --f15-hud --demo --seconds 20`
 with the normal cluster process stopped. In the car the cluster is asked at the start and the layout
 chosen by its answer; `touch /var/opt/hmi/data/rw/NbtAndroidAutoRT/cluster-f15-hud` forces it: boot.sh then starts nbt_cluster with `--f15-hud` from the next
 reboot. 6WA / 6WB is still detected (or set with `cluster-6wa` / `cluster-6wb`); the layout is used on a 6WA only.
@@ -418,7 +419,8 @@ Pin the NBT host key in `local/nbt_known_hosts` first. The NBT shell lacks many 
 - **No standalone EGL experiments** on the car; one crashed it. Never copy VM-only libraries to the car.
 - Write files as `.tmp`, compare, then rename. Do not blindly repeat a command whose result is unknown.
 - Test new things in RAM (`/fs/ram3/...`) first; it is gone after a restart.
-- If the head unit hangs: hold the power button for about 30 s to restart the iDrive.
+- If the head unit hangs: hold the power button for about 30 s to restart the iDrive. Not every car reacts to it:
+  [other ways](TROUBLESHOOTING.md#restarting-the-head-unit).
 
 ## Open topics
 

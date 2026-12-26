@@ -36,6 +36,7 @@ import locale
 import os
 import posixpath
 import queue
+import re
 import shlex
 import shutil
 import socket
@@ -69,7 +70,7 @@ SRM_GUARD = SRM_DIR + '/libnbt_aa_guard.so'
 SRM_FILES = (SRM_GUARD, SRM_CFG)                # global; the hook lives in each slot (slot-<x>/libnbt_aa_hook.so)
 SRM_HOOK_LEGACY = SRM_DIR + '/libnbt_aa_hook.so'  # old global location, removed if still present
 SRM_MARK = '/fs/ram3/nbt-aa-srm'                # the guard's marker of this boot, in RAM
-SRM_LOG = '/fs/ram3/nbt-aa-srm-hook.log'        # the hook's fallback log, in RAM
+SRM_LOG = '/dev/shmem/nbt-aa-srm-hook.log'      # the hook's fallback log, in RAM
 UPDATE_DIR = '/var/opt/hmi/data/rw/NbtAndroidAutoUpdate'   # staged package + request for the boot service
 USB_BIN = 'UPD12345.BIN'                        # BMW NBT Settings > Software update looks for UPD*.BIN
 USB_BIN_LEGACY = ('NBT_AACP.BIN', 'NBT_AACP_SRM.BIN', 'NBT_AACP_UNINSTALL.BIN')
@@ -94,7 +95,7 @@ SIZE_MIN = 1024 * 1024
 # among the words before them; '>|' and '&>' write to a file), a slay naming any program not ours (only the last name
 # was looked at); a cd counts only for what follows it with && (cd x || rm y, (cd x); rm y run rm elsewhere).
 CHANGES = {'rm', 'rmdir', 'mv', 'cp', 'touch', 'mkdir', 'chmod', 'ln'}
-READS = {'uname', 'test', 'ls', 'cksum', 'cat', 'pidin', 'grep', 'sed', 'true', 'sloginfo', 'tail'}
+READS = {'uname', 'test', 'ls', 'cksum', 'cat', 'pidin', 'grep', 'sed', 'true', 'sloginfo', 'tail', 'qdbc'}
 OTHERS = {'cd', 'echo', 'slay'}                 # the only other programs the installer runs (checked below)
 OUR_PROGRAMS = {'native_service', 'nbt_cluster', 'nbt_remote'}
 SEPARATORS = {'&&', '||', ';', '(', ')', '|', '&'}
@@ -110,6 +111,8 @@ def simple_commands(command):
     for token in list(lex) + [';']:
         if token in SEPARATORS:
             if words or targets:
+                while words and '=' in words[0] and not words[0].startswith('/'):
+                    words = words[1:]              # VAR=value before the program
                 result.append((words, targets, token))
             words, targets = [], []
         elif token in ('>', '>>', '>&'):
@@ -182,8 +185,6 @@ def refused(command, root=''):
         if last != '&&':
             cwd = None                             # a cd holds only for what follows it with &&
         last = after
-        while words and '=' in words[0] and not words[0].startswith('/'):
-            words = words[1:]                      # VAR=value before the program
         for target in targets:
             if target == '/dev/null':
                 continue
@@ -195,6 +196,9 @@ def refused(command, root=''):
         verb, args = posixpath.basename(words[0]), [w for w in words[1:] if not w.startswith('-')]
         if verb not in CHANGES | READS | OTHERS:
             return 'a program the installer does not run: %s' % verb
+        if verb == 'qdbc' and not (words[1:2] == ['-dmme'] and len(words) == 3 and words[2].startswith('SELECT ')
+                                   and ';' not in words[2]):
+            return 'not one SELECT on the media database: %s' % ' '.join(words)
         if verb == 'cd':
             problem = outside(args[0]) if args else 'cd without a folder'
             if problem:
@@ -290,6 +294,10 @@ T = {
     'no_paramiko': ('Das Python-Paket "paramiko" fehlt: pip install paramiko',
                     'The Python package "paramiko" is missing: pip install paramiko'),
     'error': ('Fehler', 'Error'),
+    'lost': ('Die Head Unit antwortet nicht mehr (%s). Kabel und Zuendung pruefen, dann denselben Vorgang noch einmal '
+             'starten. Eine nur teilweise installierte Version wird nicht gestartet.',
+             'The head unit no longer answers (%s). Check the cable and the ignition, then start the same action again. '
+             'A version that is only partly installed is not started.'),
     'slot': ('Slot', 'Slot'),
     'slot_auto': ('der nicht laufende (Standard)', 'the one not running (default)'),
     'slot_target': ('Installiere in Slot %s (laeuft gerade: %s)', 'Installing into slot %s (running now: %s)'),
@@ -304,6 +312,10 @@ T = {
                      'die Head Unit neu starten (Knopf "Head Unit neu starten"), dann die Logs erneut speichern.',
                      'Note: version %s is installed but not running yet, so these logs are of the old one. Reboot the '
                      'head unit first (the "Reboot head unit" button), then save the logs again.'),
+    'privacy_done': ('Persoenliche Daten entfernt: %d Stellen, siehe privacy.txt im Zip. Bitte das Zip vor dem '
+                     'Veroeffentlichen trotzdem durchsehen.',
+                     'Personal data removed: %d places, see privacy.txt in the zip. Please still look through the zip '
+                     'before posting it.'),
     'old_payload': ('Das Paket ist von vor den Slots (2026-12-06): mit make_payload.py neu bauen.',
                     'The package is from before the slots (2026-12-06): rebuild it with make_payload.py.'),
     'srm': ('Mit SRM installieren (ohne REMOTE_HMI-Codierung)', 'Install with SRM (without REMOTE_HMI coding)'),
@@ -363,10 +375,10 @@ class Nbt:
                 raise InstallError('The NBT only offers ssh-rsa host keys, which paramiko %s no longer supports. '
                                    'Use paramiko 3.x: pip install "paramiko>=3.4,<4"' % paramiko.__version__)
             raise InstallError('SSH error: %s' % exc)
-        except (socket.timeout, OSError) as exc:
+        except (socket.timeout, EOFError, OSError) as exc:
             raise InstallError(('No connection to %s:%d (%s). Cable, IP address and ignition?' if not GERMAN else
                                 'Keine Verbindung zu %s:%d (%s). Kabel, IP-Adresse und Zuendung pruefen.')
-                               % (host, port, exc))
+                               % (host, port, str(exc) or type(exc).__name__))
         key = self.client.get_transport().get_remote_server_key()
         self.log('SSH %s@%s:%d  host key %s %s' % (user, host, port, key.get_name(),
                                                    hashlib.sha256(key.asbytes()).hexdigest()[:32]))
@@ -382,7 +394,10 @@ class Nbt:
         if self.dry_run and not reads_only(command):
             self.log('  dry run, not sent: %s' % command)
             return 0, b'', b''
-        return self.execute(command, stdin, timeout, check)
+        try:
+            return self.execute(command, stdin, timeout, check)
+        except (paramiko.SSHException, EOFError, OSError) as exc:
+            raise InstallError(tr('lost') % (str(exc) or type(exc).__name__))
 
     def execute(self, command, stdin, timeout, check):
         """The command over an exec channel (only through run, which checks it first)."""
@@ -409,10 +424,16 @@ class Nbt:
                 break
             if time.monotonic() > deadline:
                 channel.close()
-                raise InstallError('Timeout: ' + command)
+                raise socket.timeout('timeout: ' + command)
             time.sleep(0.02)
         code = channel.recv_exit_status()
         channel.close()
+        if code == -1:
+            # no exit status: the connection may be gone (paramiko closes the channels just before it says so). Also with
+            # check=False: uninstall said "removed" and "Save diagnostic logs" "saved" when their last command was cut off
+            self.client.get_transport().join(1)
+            if not self.client.get_transport().is_active():
+                raise EOFError('connection closed')
         if check and code != 0:
             raise InstallError('Command failed (%d): %s\n%s' % (code, command, (err or out).decode('utf-8', 'replace')))
         return code, bytes(out), bytes(err)
@@ -680,24 +701,30 @@ def format_fat32(root, log=print):
     if letter == 'C':
         raise InstallError('refusing to format C:')
     info0 = volume_info(drive_root)
-    if info0 and info0.get('total', 0) > 32 * 1024 ** 3:
-        raise InstallError('%s is larger than 32 GB; Windows built-in tools only format FAT32 up to 32 GB '
-                           '(use a smaller stick or a third-party FAT32 formatter)' % drive_root)
+    total = info0.get('total', 0) if info0 else 0
+    if total > 2 * 1024 ** 4:
+        raise InstallError('%s is larger than 2 TB (the FAT32 maximum)' % drive_root)
+    over_32g = total > 32 * 1024 ** 3
+    win_build = getattr(sys.getwindowsversion(), 'build', 0) if hasattr(sys, 'getwindowsversion') else 0
+    if over_32g and win_build < 26100:
+        raise InstallError('%s is larger than 32 GB; Windows built-in tools before Windows 11 24H2 only format '
+                           'FAT32 up to 32 GB (use a smaller stick or a third-party FAT32 formatter)' % drive_root)
     log('formatting %s as FAT32 (all data on it will be erased)...' % drive_root)
     errors = []
     formatted = False
-    ps = ("$ErrorActionPreference='Stop'; "
-          "Format-Volume -DriveLetter '%s' -FileSystem FAT32 -NewFileSystemLabel 'NBT_AA' "
-          "-Confirm:$false -Force | Out-Null" % letter)
-    try:
-        r = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps],
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
-        if r.returncode == 0:
-            formatted = True
-        else:
-            errors.append('Format-Volume: ' + r.stdout.decode('utf-8', 'replace').strip()[:300])
-    except (OSError, subprocess.SubprocessError) as exc:
-        errors.append('powershell: %s' % exc)
+    if not over_32g:
+        ps = ("$ErrorActionPreference='Stop'; "
+              "Format-Volume -DriveLetter '%s' -FileSystem FAT32 -NewFileSystemLabel 'NBT_AA' "
+              "-Confirm:$false -Force | Out-Null" % letter)
+        try:
+            r = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', ps],
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=300)
+            if r.returncode == 0:
+                formatted = True
+            else:
+                errors.append('Format-Volume: ' + r.stdout.decode('utf-8', 'replace').strip()[:300])
+        except (OSError, subprocess.SubprocessError) as exc:
+            errors.append('powershell: %s' % exc)
     if not formatted:
         try:
             r = subprocess.run(['format.com', letter + ':', '/FS:FAT32', '/Q', '/Y', '/V:NBT_AA'],
@@ -709,6 +736,10 @@ def format_fat32(root, log=print):
         except (OSError, subprocess.SubprocessError) as exc:
             errors.append('format.com: %s' % exc)
     if not formatted:
+        if over_32g:
+            raise InstallError('could not format %s (>32 GB) as FAT32 (try running as administrator, or use a '
+                               'smaller stick / third-party FAT32 formatter): %s'
+                               % (drive_root, '; '.join(errors) or 'format command failed'))
         raise InstallError('could not format %s as FAT32 (run as administrator?): %s'
                            % (drive_root, '; '.join(errors) or 'format command failed'))
     info = None
@@ -969,6 +1000,62 @@ def pending_version(slot_info, slot_file, boot_log, slot_versions):
     return None                          # (running another slot than the selected one: the loader's fallback)
 
 
+# What the saved zip should not carry, as it is made to be attached to a public report. Applied on the PC to every file of
+# the zip; the head unit's own files stay as they are. The first rules and the idea are Kammelleon's (32909da). Shapes the
+# logs have, no promise: privacy.txt in the zip names what was changed, and says to look through the rest.
+# (what, pattern, replacement)
+PRIVACY_RULES = [
+    # the first three bytes stay: they name the maker
+    ('device address', re.compile(rb'(?<![0-9A-Fa-f:-])((?:[0-9A-Fa-f]{2}[:-]){2}[0-9A-Fa-f]{2})(?:[:-][0-9A-Fa-f]{2}){3}'
+                                  rb'(?![0-9A-Fa-f:-])'), rb'\1:xx:xx:xx'),
+    # an IPv6 link-local address is made from the device address
+    ('device address', re.compile(rb'(?i)(?<![0-9a-f:])fe80:[0-9a-f:]*[0-9a-f](?:%[0-9a-z]+)?'), rb'fe80::<removed>'),
+    # aa_video_capture: [NAV] ... road='...' at the line's end; nbt_cluster: big arrow: ..., next: type 5 '...'. Its length
+    # stays, for reports on names cut off in the cluster
+    ('street name', re.compile(rb"(\[NAV\] [^\r\n]{0,300}? road=')([^\r\n]+)(')"), None),
+    ('street name', re.compile(rb"(\[cluster\] big arrow: [^\r\n]{0,80}?, next: type -?[0-9]+ ')([^\r\n]+)(')"), None),
+    # aa_wifi, nbt_wifi, nbt_carplay, cp_mdns; by default the name ends in the VIN's last 5
+    ('Wi-Fi name', re.compile(rb'((?:\bssid=|\baccess point |\bwifi: |\bWi-Fi |\bmdns: |\bre-announced )")[^\r\n]+'
+                              rb'("(?: ch=| up | on channel |, channel |, the head unit| \())'), rb'\1<removed>\2'),
+    ("car's name with the VIN's last 5", re.compile(rb'(?<![A-Za-z0-9])BMW (?=[A-Z]{0,4}[0-9])[A-HJ-NPR-Z0-9]{5}'
+                                                    rb'(?![A-Za-z0-9])'), rb'BMW xxxxx'),
+    ('password', re.compile(rb'(?i)(?<![a-z])(passphrase|password|psk)("?[ \t]*[:=][ \t]*"?)[^\s",}]+'),
+     rb'\1\2<removed>'),
+    # a quotation mark in a name: up to the one with what follows a name in that line
+    ('phone name', re.compile(rb'(?<![A-Za-z])name: "[^\r\n]*?"(?=, [A-Za-z]+: |[ \t]*[}\r\n]|$)'),
+     rb'name: "<removed>"'),
+    ('phone name', re.compile(rb'(?<![A-Za-z])iPhone "[^\r\n]*"(?= \()'), rb'iPhone "<removed>"'),
+    # nbt_knob, the cluster's telephone lists: names and numbers
+    ('telephone list', re.compile(rb'(\[Cluster\] (?:recent calls|favourites|incoming call|dialling|call|call ended) '
+                                  rb'\([^)\r\n]*\), list [0-9A-Fa-f]{2}: )[^\r\n]*(?=; focus [0-9])'), rb'\1<removed>'),
+    ('telephone number', re.compile(rb'(\[Cluster\] to the iPhone: dial )[^\r\n]*'), rb'\1<removed>'),
+    ('telephone number', re.compile(rb'(\[Cluster\] push on "dial )[^\r\n]*(?=" \()'), rb'\1<removed>'),
+    ('telephone number', re.compile(rb'(?i)(?<![a-z])(tel:)[+0-9(][0-9 ().%-]{3,}'), rb'\1<removed>'),
+    ('telephone number', re.compile(rb'(?<![0-9A-Za-z])\+[0-9]{9,15}(?![0-9])'), rb'<number removed>'),
+    ('pairing identifier', re.compile(rb'\bHostID [^\s)]+'), rb'HostID <removed>'),
+    ('pairing identifier', re.compile(rb'(airplay: (?:new )?identity) [^\s,]+(?:, key [0-9A-Fa-f]+\.*)?'), rb'\1 <removed>'),
+    ('pairing identifier', re.compile(rb'(pair-setup M5|pair-verify(?: done)?): iPhone [^\s,]+'), rb'\1: iPhone <removed>'),
+    ('serial number', re.compile(rb'(?i)(?<![a-z])(serial(?:[ _]?number)?|udid|imei)("?[ \t]*[:=][ \t]*"?)[^\s",}]+'),
+     rb'\1\2<removed>'),
+    ('position', re.compile(rb'(?i)(?<![a-z])(lat(?:itude)?|lon(?:gitude)?|lng)("?[ \t]*[:=][ \t]*"?)-?[0-9]{1,3}\.'
+                            rb'[0-9]{3,}'), rb'\1\2<removed>'),
+    ('position', re.compile(rb'(\$G[A-Z](?:GGA|RMC|GLL),)[^\r\n]*'), rb'\1<removed>'),
+    ('VIN', re.compile(rb'(?<![A-Za-z0-9])(?=[A-Z]*[0-9])(?=[0-9]*[A-Z])[A-HJ-NPR-Z0-9]{17}(?![A-Za-z0-9])'),
+     rb'<VIN removed>'),
+]
+
+
+def scrub(data):
+    """(data without what PRIVACY_RULES name, {what: how many places})"""
+    counts = {}
+    for what, pattern, replacement in PRIVACY_RULES:
+        data, n = pattern.subn(replacement or (lambda found: b'%s<%d letters>%s' % (
+            found.group(1), len(found.group(2).decode('utf-8', 'replace')), found.group(3))), data)
+        if n:
+            counts[what] = counts.get(what, 0) + n
+    return data, counts
+
+
 def save_logs(nbt, log, target_zip, root=''):
     nbt.root = root
     sources = []
@@ -999,19 +1086,26 @@ def save_logs(nbt, log, target_zip, root=''):
             sources += [folder + '/' + snap + '/' + name for name in listing(nbt, folder + '/' + snap)]
     count = 0
     texts = {}
+    changed = []                         # (file in the zip, {what was removed: how many places})
     # under another name until it is complete (2026-12-17: two ZIPs were copied off while the last entries, knob.log
     # and slog.txt, were still being read from the car: no directory, "not a zipfile")
     with zipfile.ZipFile(target_zip + '.part', 'w', zipfile.ZIP_DEFLATED) as archive:
+        def add(name, data):
+            data, counts = scrub(data)
+            if counts:
+                changed.append((name, counts))
+            archive.writestr(name, data)
+
         for path in sources:
             code, data, _ = nbt.run("cat '%s'" % path, check=False)
             if code == 0:
-                archive.writestr(path.lstrip('/'), data)
+                add(path.lstrip('/'), data)
                 texts[path] = data.decode('utf-8', 'replace')
                 count += 1
         if not root:
             code, data, _ = nbt.run("tail -4000 '%s/knob.log'" % NATIVE_DIR, check=False)
             if code == 0 and data:
-                archive.writestr(NATIVE_DIR.lstrip('/') + '/knob.log', data)
+                add(NATIVE_DIR.lstrip('/') + '/knob.log', data)
                 count += 1
         pending = None if root else pending_version(
             texts.get(SLOT_INFO, ''), texts.get(SLOT_FILE, ''), texts.get('/fs/ram3/nbt-aa-boot.log', ''),
@@ -1021,19 +1115,38 @@ def save_logs(nbt, log, target_zip, root=''):
             if staged_ver:
                 pending = staged_ver
         _, data, _ = nbt.run('uname -a; ls -l %s %s/slot-a %s/slot-b %s /var/dump /var/dump/save; pidin 2>&1 | '
-                             'grep -e native_service -e nbt_ -e NmeCmdLine'
+                             'grep -e native_service -e nbt_ -e NmeCmdLine; pidin ttimes'   # CPU time per thread
                              % (root + RT_DIR, root + RT_DIR, root + RT_DIR, root + PLUGIN_DIR),
                              check=False)
         if pending:
             data = ('installed, not running yet: %s\n' % pending).encode() + data
-        archive.writestr('overview.txt', data)
+        add('overview.txt', data)
         # the system log as it is now, unfiltered: logs/slog-tail.txt keeps only display and audio lines, so the USB
         # (io-usb, vdev-medialaunch) and camera lines (DECODER.md: "missed frame mode on" before "NEW STREAM") were
         # never in a ZIP
         _, data, _ = nbt.run('sloginfo 2>/dev/null | tail -3000', check=False)
-        archive.writestr('slog.txt', data)
+        add('slog.txt', data)
+        if not root:
+            # why BMW's audio manager refuses F3 and F6 (ERROR 42): they are the online music sources, ready only when
+            # the media database has the OnlineEntertainment slot; and which io-amp input each zone plays into
+            try:
+                _, data, err = nbt.run(
+                    '; '.join('LD_LIBRARY_PATH=/lib:/usr/lib /bin/qdbc -dmme "%s"' % q for q in (
+                        'SELECT * FROM slots', 'SELECT * FROM outputdevices', 'SELECT * FROM zoneoutputs',
+                        'SELECT * FROM _custom_info_', "SELECT slotid, available, active FROM mediastores WHERE slotid "
+                        "IN (SELECT slotid FROM slots WHERE name = 'OnlineEntertainment')"))
+                    + '; ls -l /mnt/quota/mm/OnlineEntertainment', timeout=20, check=False)
+            except InstallError as exc:            # the database busy: the other logs are still worth saving
+                data, err = b'', str(exc).encode()
+            add('media.txt', data + err)
+        archive.writestr('privacy.txt', '\n'.join(
+            ['Personal data removed from the files of this zip while saving (the head unit keeps its files as they are).',
+             'Only known kinds are found, and nothing inside hex dumps: please look through the files before posting them.',
+             ''] + (['%s: %s' % (name, ', '.join('%s x%d' % item for item in sorted(counts.items())))
+                     for name, counts in changed] or ['nothing found'])) + '\n')
     os.replace(target_zip + '.part', target_zip)
     log('%d files saved: %s' % (count, target_zip))
+    log(tr('privacy_done') % sum(sum(counts.values()) for _, counts in changed))
     if pending:
         log(tr('logs_pending') % pending)
 
