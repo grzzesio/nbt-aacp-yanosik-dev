@@ -1483,16 +1483,20 @@ static void yan_read_dashboard_pill_yuv(const uint8_t* yp, int ystride, const ui
     if (ch < (int)(h * 0.075f) || ch > (int)(h * 0.180f)) return;
     if (best_n * 4 < cw * ch) return; /* >= 25% colored fill inside circle bbox */
 
-    /* Require bright white glyph pixels inside the colored circle */
-    int white_in = 0;
+    /* Require crisp interior pictogram inside the colored circle:
+     * white on blue/red/orange/green circles, black (or white) on yellow circles (Fotoradar / Prace drogowe) */
+    int glyph_in = 0;
     for (int y = cy0; y <= cy1; ++y) {
         for (int x = cx0; x <= cx1; ++x) {
             int r, g, b;
             yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
-            if (yan_rgb_luma(r, g, b) > 180 && yan_rgb_chroma(r, g, b) < 55) ++white_in;
+            const int luma = yan_rgb_luma(r, g, b);
+            const int chrm = yan_rgb_chroma(r, g, b);
+            if (chrm < 55 && (luma > 180 || (best_c == YAN_COLOR_YELLOW && luma < 85)))
+                ++glyph_in;
         }
     }
-    if (white_in * 25 < cw * ch) return; /* >= 4% white pictogram inside icon */
+    if (glyph_in * 25 < cw * ch) return; /* >= 4% interior pictogram inside icon */
 
     /* 2. Verify dark vertical pill body directly below the circle */
     const int px0 = yan_clamp_int(cx0 - 3, 0, roi_w - 1);
