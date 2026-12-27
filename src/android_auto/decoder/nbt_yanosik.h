@@ -1050,7 +1050,7 @@ static int yan_ocr_distance_row(int roi_w, int x0, int x1, int y0, int y1,
     if (max_bh < 7) return 0;
 
     char txt[24];
-    int len = 0, seen_space = 0, prev_r = -1, prev_was_sep = 0, n = 0;
+    int len = 0, seen_space = 0, prev_r = -1, prev_was_sep = 0, n = 0, after_space_boxes = 0;
     float sc_sum = 0.0f;
     const int space_gap = (max_bh * 38 / 100 > 3) ? (max_bh * 38 / 100) : 3;
     for (int i = 0; i < nb && len < 14; ++i) {
@@ -1070,7 +1070,10 @@ static int yan_ocr_distance_row(int roi_w, int x0, int x1, int y0, int y1,
             prev_was_sep = 1;
             continue;
         }
-        if (seen_space && cap_r < 0.36f) continue;
+        if (seen_space) {
+            if (cap_r < 0.36f) continue;
+            ++after_space_boxes;
+        }
         const char* allow = !seen_space ? "0123456789" : "mk";
         float sc = 0.0f;
         const char ch = yan_match_glyph(roi_w, boxes[i].x0, boxes[i].y0, boxes[i].x1, boxes[i].y1,
@@ -1085,17 +1088,22 @@ static int yan_ocr_distance_row(int roi_w, int x0, int x1, int y0, int y1,
     const float mean_sc = n > 0 ? sc_sum / (float)n : 0.0f;
     if (score_out) *score_out = mean_sc;
     if (n >= 2 && yan_read_distance(txt, meters_out)) return 1;
-    /* Handle small-font 'm' split or dropped after 'k' (e.g. "1,7 k" / "1,7 kmm" -> "1,7 km") */
+    /* Handle small-font 'm' split or dropped after space (e.g. "1,7 k" -> "1,7 km", "450 " -> "450 m") */
     if (n >= 2 && seen_space) {
         char norm[24];
-        int nl = 0, in_u = 0;
-        for (int i = 0; i < len && nl < 22; ++i) {
+        int nl = 0, in_u = 0, has_sep = 0;
+        for (int i = 0; i < len && nl < 21; ++i) {
+            if (txt[i] == ',') has_sep = 1;
             if (txt[i] == ' ') in_u = 1;
             if (in_u && nl > 0 && norm[nl - 1] == txt[i]) continue;
             norm[nl++] = txt[i];
         }
-        if (nl >= 2 && norm[nl - 2] == ' ' && norm[nl - 1] == 'k')
+        if (nl >= 2 && norm[nl - 2] == ' ' && norm[nl - 1] == 'k') {
             norm[nl++] = 'm';
+        } else if (nl >= 2 && norm[nl - 1] == ' ' && after_space_boxes >= 1) {
+            if (has_sep) { norm[nl++] = 'k'; norm[nl++] = 'm'; }
+            else { norm[nl++] = 'm'; }
+        }
         norm[nl] = '\0';
         if (yan_read_distance(norm, meters_out)) return 1;
     }
@@ -1448,40 +1456,68 @@ static void yan_read_dashboard_pill_yuv(const uint8_t* yp, int ystride, const ui
     if (crop_y + roi_h > h) roi_h = h - crop_y;
     if (roi_w < 24 || roi_h < 48 || roi_w > YAN_ROI_MAX_W || roi_h > YAN_ROI_MAX_H) return;
 
-    /* 1. Find dominant chromatic icon circle in upper 70% of ROI */
-    const int scan_h = (int)(roi_h * 0.70f);
-    int col_cnt[7] = {0, 0, 0, 0, 0, 0, 0};
-    int col_x0[7], col_y0[7], col_x1[7], col_y1[7];
-    for (int c = 0; c < 7; ++c) {
-        col_x0[c] = roi_w; col_y0[c] = roi_h; col_x1[c] = -1; col_y1[c] = -1;
-    }
-    for (int y = 0; y < scan_h; ++y) {
-        for (int x = 0; x < roi_w; ++x) {
-            int r, g, b;
-            yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
-            const int c = yan_classify_icon_color(r, g, b);
-            if (c >= YAN_COLOR_YELLOW && c <= YAN_COLOR_RED) {
-                ++col_cnt[c];
-                if (x < col_x0[c]) col_x0[c] = x;
-                if (x > col_x1[c]) col_x1[c] = x;
-                if (y < col_y0[c]) col_y0[c] = y;
-                if (y > col_y1[c]) col_y1[c] = y;
+    /* 1. Find largest connected chromatic circle in upper 70% of ROI (immune to stray map roads/red speedo) */
+    const int scan_h = (int)(roi_h * 0.72f);
+    const int min_cw = (int)(w * 0.028f), max_cw = (int)(w * 0.070f);
+    const int min_ch = (int)(h * 0.075f), max_ch = (int)(h * 0.180f);
+    int best_c = YAN_COLOR_UNKNOWN, best_n = 0;
+    int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;
+
+    for (int c = YAN_COLOR_YELLOW; c <= YAN_COLOR_RED; ++c) {
+        yan_mask_clear_rect(g_yan_wk->mask, roi_w, 0, 0, roi_w, scan_h);
+        int total_c = 0;
+        for (int y = 0; y < scan_h; ++y) {
+            for (int x = 0; x < roi_w; ++x) {
+                int r, g, b;
+                yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
+                if (yan_classify_icon_color(r, g, b) == c) {
+                    /* Reject dark-navy "S ...." statistical/zone badge (real Yanosik police blue is bright b >= 165) */
+                    if (c == YAN_COLOR_BLUE && b < 165) continue;
+                    g_yan_wk->mask[y * roi_w + x] = 1;
+                    ++total_c;
+                }
+            }
+        }
+        if (total_c < (min_cw * min_ch) / 4) continue;
+
+        /* 4-connected component BFS to isolate the actual circular icon */
+        for (int sy = 0; sy < scan_h; ++sy) {
+            for (int sx = 0; sx < roi_w; ++sx) {
+                if (g_yan_wk->mask[sy * roi_w + sx] != 1) continue;
+                int qh = 0, qt = 0;
+                int bx0 = sx, bx1 = sx, by0 = sy, by1 = sy;
+                g_yan_wk->mask[sy * roi_w + sx] = 2;
+                g_yan_wk->queue[qt++] = sy * roi_w + sx;
+                while (qh < qt) {
+                    const int cur = g_yan_wk->queue[qh++];
+                    const int qx = cur % roi_w, qy = cur / roi_w;
+                    if (qx < bx0) bx0 = qx;
+                    if (qx > bx1) bx1 = qx;
+                    if (qy < by0) by0 = qy;
+                    if (qy > by1) by1 = qy;
+                    static const int dx[4] = {-1, 1, 0, 0};
+                    static const int dy[4] = {0, 0, -1, 1};
+                    for (int k = 0; k < 4; ++k) {
+                        const int nx = qx + dx[k], ny = qy + dy[k];
+                        if (nx >= 0 && nx < roi_w && ny >= 0 && ny < scan_h &&
+                            g_yan_wk->mask[ny * roi_w + nx] == 1) {
+                            g_yan_wk->mask[ny * roi_w + nx] = 2;
+                            g_yan_wk->queue[qt++] = ny * roi_w + nx;
+                        }
+                    }
+                }
+                const int bw = bx1 - bx0 + 1, bh = by1 - by0 + 1;
+                if (bw >= min_cw && bw <= max_cw && bh >= min_ch && bh <= max_ch &&
+                    qt * 4 >= bw * bh && qt > best_n) {
+                    best_n = qt;
+                    best_c = c;
+                    cx0 = bx0; cy0 = by0; cx1 = bx1; cy1 = by1;
+                }
             }
         }
     }
-
-    int best_c = YAN_COLOR_UNKNOWN, best_n = 0;
-    for (int c = YAN_COLOR_YELLOW; c <= YAN_COLOR_RED; ++c) {
-        if (col_cnt[c] > best_n) { best_n = col_cnt[c]; best_c = c; }
-    }
     if (best_c == YAN_COLOR_UNKNOWN) return;
-
-    const int cx0 = col_x0[best_c], cy0 = col_y0[best_c];
-    const int cx1 = col_x1[best_c], cy1 = col_y1[best_c];
     const int cw = cx1 - cx0 + 1, ch = cy1 - cy0 + 1;
-    if (cw < (int)(w * 0.028f) || cw > (int)(w * 0.070f)) return;
-    if (ch < (int)(h * 0.075f) || ch > (int)(h * 0.180f)) return;
-    if (best_n * 4 < cw * ch) return; /* >= 25% colored fill inside circle bbox */
 
     /* Require crisp interior pictogram inside the colored circle:
      * white on blue/red/orange/green circles, black (or white) on yellow circles (Fotoradar / Prace drogowe) */
