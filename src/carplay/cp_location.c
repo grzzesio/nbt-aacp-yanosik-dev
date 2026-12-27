@@ -431,7 +431,7 @@ unsigned loc_due(struct loc* l, struct loc_link* k, long long now, long long utc
     if (whole)
         k->next = now - k->next >= 1000 ? now + 1000 : k->next + 1000;
     k->next_dr = now + 1000 / (c->rate_hz > 0 ? c->rate_hz : 1);
-    if (l->replay) {   /* a drive played back: its position once a second, valid, plus synthetic PASCD (gear D + replay speed) */
+    if (l->replay) {   /* a drive played back: GGA + RMC + synthetic PASCD (gear D + speed) + synthetic PAGCD (yaw) */
         if (!whole)
             return 0;
         f = l->replay_fix;
@@ -443,6 +443,11 @@ unsigned loc_due(struct loc* l, struct loc_link* k, long long now, long long utc
             s[0].v = f.speed > 0 ? f.speed : 0.0;
             k->speed_at = now;
             n = add(l, k, n, kind, loc_pascd(out[n], LOC_SENTENCE, f.speed > 0.1 ? 'D' : 'P', s, 1), LOC_PASCD);
+        }
+        if ((k->kinds & LOC_PAGCD) && l->gyro_sign) {
+            s[0].at = now;
+            s[0].v = l->replay_yaw;
+            n = add(l, k, n, kind, loc_pagcd(out[n], LOC_SENTENCE, s, 1, l->gyro_unit, l->gyro_sign), LOC_PAGCD);
         }
         k->speed_n = l->speed.n;
         k->yaw_n = l->yaw.n;

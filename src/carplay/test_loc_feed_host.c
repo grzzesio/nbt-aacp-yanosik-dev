@@ -323,21 +323,23 @@ static void replayed(void)
     static char out[LOC_MAX][LOC_SENTENCE];
     struct loc_link k;
     unsigned n, i;
-    int gga = 0, pascd = 0;
+    int gga = 0, pascd = 0, pagcd = 0;
     location_start();
     drive(5, 0, 0, 1);
     text_file("nbt-aa-location-replay", "# a test\n0 47.1 13.0 10 0 50\n10 47.1009 13.0 10 0 70\n20 47.1018 13.0 10 90 0\n");
     drive(5, 0, 0, 1);
     check("started", strstr(g_said, "REPLAY: a drive of 3 points, 20 s") && strstr(g_said, "the road's limit is 50 km/h"));
     memset(&k, 0, sizeof(k));
-    location_request(&k, LOC_GGA | LOC_RMC | LOC_PASCD);
+    location_request(&k, LOC_GGA | LOC_RMC | LOC_PASCD | LOC_PAGCD);
     n = location_due("test", &k, out);
     for (i = 0; i < n; ++i) {
         gga += !strncmp(out[i], "$GPGGA", 6) && strstr(out[i], ",4706.0") != 0;
         pascd += !strncmp(out[i], "$PASCD", 6);
+        pagcd += !strncmp(out[i], "$PAGCD", 6);
     }
     check("its position goes out, valid, not the car's", gga == 1 && strstr(out[1], "$GPRMC") && strstr(out[1], ",A,4706.0"));
     check("synthetic PASCD with gear D and replay speed", pascd == 1 && strstr(out[2], ",C,D,0,1,0.00,10.000") != 0);
+    check("synthetic PAGCD emitted during replay", pagcd == 1);
     drive(10, 0, 0, 1);
     check("the next road's limit", strstr(g_said, "the road's limit is 70 km/h") != 0);
     drive(10, 0, 0, 1);

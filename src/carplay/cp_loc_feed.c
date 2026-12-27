@@ -362,7 +362,7 @@ static unsigned g_rpn, g_rpi;     /* the points, the one before now */
 static long long g_rp_start;      /* when the playback began (monotonic ms); 0: none plays */
 static time_t g_rp_mtime;
 static off_t g_rp_size;
-static int g_rp_lim, g_rp_end;
+static int g_rp_lim, g_rp_end, g_rp_trace_left;
 static long long g_rp_said, g_rp_at, g_rp_written;   /* the last poll that moved it on, the status last written */
 static double g_rp_t, g_rp_factor = 1;                /* where in the drive (its seconds), how fast it goes */
 static const char* g_rp_why = "";                      /* why it stopped, for the status */
@@ -411,7 +411,9 @@ static void replay_stop(const char* why)
         replay_status(ms_now(), 1, "stopped", g_loc.replay_fix.lat_e7 / 1e7, g_loc.replay_fix.lon_e7 / 1e7, 0);
     }
     g_rp_start = 0;
+    g_rp_trace_left = 0;
     g_loc.replay = 0;
+    g_loc.replay_yaw = 0;
 }
 
 static void replay(long long now)
@@ -445,6 +447,7 @@ static void replay(long long now)
         g_rp_said = now;
         g_rp_t = g_rp[0].t;
         g_rp_why = "";
+        g_rp_trace_left = 12;   /* log first 3 s of raw GGA/RMC/PASCD/PAGCD sentences for iOS diagnostics */
         say("location: REPLAY: a drive of %u points, %.0f s, to the iPhone instead of the car's position (TEST)", g_rpn,
             g_rp[g_rpn - 1].t);
     }
@@ -486,8 +489,24 @@ static void replay(long long now)
     g_loc.replay_fix.lon_e7 = (int)floor((a.lon + (b.lon - a.lon) * w) * 1e7 + 0.5);
     g_loc.replay_fix.speed = a.v * g_rp_factor;
     g_loc.replay_fix.course = a.c;
-    g_loc.replay_fix.alt = 0;
-    g_loc.replay_fix.has_alt = 0;
+    if (g_loc.fix_known && g_loc.fix.has_alt) {
+        g_loc.replay_fix.alt = g_loc.fix.alt;
+        g_loc.replay_fix.has_alt = 1;
+    } else {
+        g_loc.replay_fix.alt = 0;
+        g_loc.replay_fix.has_alt = 0;
+    }
+    if (!g_rp_end && b.t > a.t) {
+        double dc = a.c - b.c;   /* counter-clockwise positive */
+        while (dc > 180.0) dc -= 360.0;
+        while (dc <= -180.0) dc += 360.0;
+        double yr = dc / ((b.t - a.t) / g_rp_factor);
+        if (yr > 45.0) yr = 45.0;
+        if (yr < -45.0) yr = -45.0;
+        g_loc.replay_yaw = yr;
+    } else {
+        g_loc.replay_yaw = 0.0;
+    }
     g_loc.replay = 1;
     if (a.lim != g_rp_lim) {
         g_rp_lim = a.lim;
@@ -587,6 +606,12 @@ unsigned location_due(const char* link, struct loc_link* k, char out[LOC_MAX][LO
         if (k->sent[j] == 1)
             say("%s: location: the first %s goes to the iPhone%s", link, names[j],
                 t.tv_sec < 1704067200 ? " (the unit's clock is not set: its time is wrong)" : "");
+        if (g_loc.replay && g_rp_trace_left > 0) {
+            int sl = (int)strlen(out[i]);
+            while (sl > 0 && (out[i][sl - 1] == '\r' || out[i][sl - 1] == '\n')) --sl;
+            say("%s: location: REPLAY tx: %.*s", link, sl, out[i]);
+            --g_rp_trace_left;
+        }
     }
     if (n && g_trace) {
         FILE* f = fopen(TRACE_FILE, "a");
