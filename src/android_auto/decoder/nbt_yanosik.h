@@ -1263,7 +1263,9 @@ static void yan_read_fullscreen_popup_yuv(const uint8_t* yp, int ystride, const 
             int r, g, b;
             yan_sample_rgb(yp, ystride, up, vp, uvstride, crop_x + x, crop_y + y, &r, &g, &b);
             const int l = yan_rgb_luma(r, g, b);
-            if (abs(l - bg_l) >= 45 && (l <= 60 || l >= 200) && yan_rgb_chroma(r, g, b) <= 30)
+            /* BT.601 limited-range H.264 YUV compresses contrast by ~0.86x (219/255),
+             * so allow 35 luma delta (vs 45 in full-range RGB) for the dark/white app icon. */
+            if (abs(l - bg_l) >= 35 && (l <= 65 || l >= 195) && yan_rgb_chroma(r, g, b) <= 30)
                 g_yan_wk->mask[y * roi_w + x] = 1;
         }
     const struct yan_blob app = yan_largest_blob(roi_w, roi_h, icon_x0, ay0, icon_x1, ay1, 0, NULL);
