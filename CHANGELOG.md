@@ -26,14 +26,17 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
   way round (bartekbilin's log and logisk's hint, discussion 40): host.
 - **A 6WB retrofitted into a car still coded for a 6WA gets its arrows by itself.** iDrive's own navigation goes by the coding
   (`KOMBI_AUFLOESUNG` in HU_NBT 3000) and never asks the cluster; ours follows it now, no `cluster-6wa` file needed (znaximus and
-  5yjd48s9v2-commits, discussion 156): host. Not yet when the cluster answers for a head-up display, which some do without
-  having one: those still need the file (car, 5yjd48s9v2-commits' F11). The full 6WB layout needs that value active and the
+  5yjd48s9v2-commits, discussion 156): host. Also when the cluster answers for a head-up display without having one, as in
+  5yjd48s9v2-commits' F11 and Ayhan5818's car (discussion 301): host. The full 6WB layout needs that value active and the
   cluster's own `NAVI_NBT_ENABLE` (KOMBI 3000) on "NBT display" (Ayhan5818 and ghreyy59, discussion 301): car (Ayhan5818's).
 - **One name for each cluster, everywhere: basic, 6WA-extended, 6WA-full and 6WB.** The README shows a photo of each, so you can
   see which one you have.
 
 ### Early NBT software (2012, early 2013)
 
+- **Music on the normal playback method with 2013 software (B13185A, B13322A).** It was silent there and only Legacy (F6) worked.
+  That sound input has 8 channels: BMW's 2014 software plays the first two, the 2013 one plays from the third on, and we only filled
+  the first two. Now both pairs are filled, the way BMW's own player does it (#348): host, not heard in a 2013 car yet.
 - **Controller, sound switching and cluster work.** They stayed dead, because we asked BMW's service for version 4.4 and it is
   4.3 there; now we ask for 4.3 everywhere, which newer units accept too (measured by Djanlu90,
   JayJay3071/nbt-android-auto #203): host.
@@ -51,6 +54,10 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
 
 - **From one camera to the next:** rear camera, side cameras, rear camera again, and closing it left you on iDrive's own page.
   The second one forgot that CarPlay or Android Auto was under the first (found by harryberlin, discussion 230): host.
+- **CarPlay or Android Auto no longer comes up over the rear camera.** After MENU out of the side cameras iDrive still took them
+  for open, and closed them once more when the rear camera was already there (harryberlin's log, discussion 230): host.
+- **Buttons work again after MENU out of the side cameras or night vision.** NAV, MEDIA, TEL and a long BACK did nothing until
+  CarPlay or Android Auto came up another way (harryberlin's log, discussion 293): host.
 
 ### Phone and Wi-Fi
 
@@ -83,8 +90,9 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
 
 ### Australian and Hong Kong cars
 
-- **The picture can show outside Park.** Developer Options > "Bypass AU/HK app speed-lock", off by default, after a restart
-  (Metsavend, #321; tested by jacksonattwood, discussion 320): car (Android Auto, F15, about an hour).
+- **The picture shows outside Park, with nothing to set.** iDrive asks BMW's own code which apps to leave out of the speed lock,
+  and ours gets a yes there now. The checkbox "Bypass AU/HK app speed-lock" of the pre-releases is gone (valinet's idea; first
+  done by Metsavend, #321, and driven for about an hour by jacksonattwood, discussion 320): host.
 
 ### Installer and web page
 
