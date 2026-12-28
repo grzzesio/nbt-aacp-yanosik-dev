@@ -60,25 +60,36 @@ jobs:
 
       - name: Build QNX binaries and installer payload
         run: |
-          sudo dpkg --add-architecture i386
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libc6:i386 libstdc++6:i386 zlib1g:i386 yasm
-          sudo ln -sfn "$RUNNER_TEMP/local-pack/qnx650" /opt/qnx650
-          sudo mkdir -p /opt/qnx-shims/bin /opt/qnx-shims/lib /opt/qnx-shims/libexec /opt/qnx-shims/qnxconfig/license /opt/qnx650-env
-          sudo chown -R "$USER:$USER" /opt/qnx-shims /opt/qnx650-env
-          cp "$RUNNER_TEMP/local-pack/docker/qcc" /opt/qnx-shims/bin/qcc
-          chmod +x /opt/qnx-shims/bin/qcc "$RUNNER_TEMP/local-pack/docker/qnx-entrypoint.sh"
-          chmod -R u+x "$RUNNER_TEMP/local-pack/qnx650/host/linux/x86/usr/bin" "$RUNNER_TEMP/local-pack/qnx650/host/linux/x86/usr/lib/gcc" || true
-          export QNX_HOST=/opt/qnx650-env/host/linux/x86
-          export QNX_TARGET=/opt/qnx650-env/target/qnx6
-          export NBT_QNX650=/opt/qnx650-env
-          export QNX_CONFIGURATION=/opt/qnx-shims/qnxconfig
-          export NBT_QNX_SHIM_LIB=/opt/qnx-shims/lib
-          export PATH="$QNX_HOST/usr/bin:$PATH"
-          "$RUNNER_TEMP/local-pack/docker/qnx-entrypoint.sh" bash -c 'set -euo pipefail; python3 -u scripts/build_all.py -j 4; python3 installer/test_installer_guard.py'
-          for p in nbt_decoder nbt_carplay nbt_cluster libnbt_a2i_shim.so; do
-            ls build/qnx-build-*/programs/$p >/dev/null || { echo "$p was not built"; exit 1; }
-          done
+          mkdir -p build
+          set -o pipefail
+          {
+            sudo dpkg --add-architecture i386
+            for attempt in 1 2 3; do
+              if sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libc6:i386 libstdc++6:i386 zlib1g:i386 yasm; then
+                break
+              fi
+              if [ "$attempt" -eq 3 ]; then
+                exit 1
+              fi
+              sleep 5
+            done
+            sudo ln -sfn "$RUNNER_TEMP/local-pack/qnx650" /opt/qnx650
+            sudo mkdir -p /opt/qnx-shims/bin /opt/qnx-shims/lib /opt/qnx-shims/libexec /opt/qnx-shims/qnxconfig/license /opt/qnx650-env
+            sudo chown -R "$USER:$USER" /opt/qnx-shims /opt/qnx650-env
+            cp "$RUNNER_TEMP/local-pack/docker/qcc" /opt/qnx-shims/bin/qcc
+            chmod +x /opt/qnx-shims/bin/qcc "$RUNNER_TEMP/local-pack/docker/qnx-entrypoint.sh"
+            chmod -R u+x "$RUNNER_TEMP/local-pack/qnx650/host/linux/x86/usr/bin" "$RUNNER_TEMP/local-pack/qnx650/host/linux/x86/usr/lib/gcc" || true
+            export QNX_HOST=/opt/qnx650-env/host/linux/x86
+            export QNX_TARGET=/opt/qnx650-env/target/qnx6
+            export NBT_QNX650=/opt/qnx650-env
+            export QNX_CONFIGURATION=/opt/qnx-shims/qnxconfig
+            export NBT_QNX_SHIM_LIB=/opt/qnx-shims/lib
+            export PATH="$QNX_HOST/usr/bin:$PATH"
+            "$RUNNER_TEMP/local-pack/docker/qnx-entrypoint.sh" bash -c 'set -euo pipefail; python3 -u scripts/build_all.py -j 4; python3 installer/test_installer_guard.py'
+            for p in nbt_decoder nbt_carplay nbt_cluster libnbt_a2i_shim.so; do
+              ls build/qnx-build-*/programs/$p >/dev/null || { echo "$p was not built"; exit 1; }
+            done
+          } 2>&1 | tee build/step5.log
 
       - name: Upload QNX programs and payload
         uses: actions/upload-artifact@v6
@@ -102,7 +113,9 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: build-log-${{ github.run_number }}-${{ steps.short.outputs.sha }}
-          path: build/qnx-build-*/build.log
+          path: |
+            build/step5.log
+            build/qnx-build-*/build.log
           if-no-files-found: ignore
 
   windows-installer:
