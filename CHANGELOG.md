@@ -92,6 +92,9 @@ seen in a car, "host" that it was only tested on a PC or in the emulator.
   to 3 % slower than the car plays it. It goes out at the music's rate now, so nothing is converted twice (tofandao-stack's logs,
   OrpheeGT's idea, logisk, #405): car (F10). And the next bit of sound is due from when the last one was due, not from when we were
   done with it, as Android Auto has had it since 21 December: host.
+- **CarPlay: the music no longer gets quieter when you open the iPhone's Phone app.** The app opens a sound stream right away,
+  and we turned the music down for as long as it was open. Now it only goes down when there is something to hear in it
+  (found by jacksonattwood, discussion 425; logisk): host.
 - **Unticking an iPhone in Settings > Connections > Wireless ends its CarPlay.** Only its Bluetooth link went, the CarPlay on Wi-Fi
   went on till the end of the drive (allexxm2003-crypto, #249): host.
 - **The picture no longer freezes for good when the phone drops off the cable and comes back.** In a car without a Wi-Fi stick

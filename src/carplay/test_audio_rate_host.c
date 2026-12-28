@@ -10,6 +10,8 @@
  * keeps its level with nothing else added. The same tone with the mix at 48 kHz, as it was, is printed next to it.
  * The call ring gets the same samples at either mix rate. The prompt output gets the mix's rate, every frame as it came,
  * and 48 kHz if it refuses that (2026-12-27).
+ * A prompt stream with only silence in it leaves the music alone, one with sound lowers it, also in the pauses between
+ * words, and Siri's lowers it as before (2026-12-28, discussion 425).
  * 2026-12-13 (hq_resample.h, the exact path): noise, the hardest signal, through the whole way at 0 dB comes out bit for
  * bit, also after a prompt (the duck back at exactly 1) and after the level setting went above 0 dB and back; below
  * 0 dB each sample is the input times the gain, rounded; going above 0 dB makes no click; the channels stay apart; a
@@ -89,6 +91,7 @@ static void fresh(int rate)
     g_m_fade = g_m_last_l = g_m_last_r = g_m_tail_l = g_m_tail_r = 0.0;
     g_media_cut = 0;
     g_duck = 1.0;
+    g_duck_hold = 0;
     g_elsewhere = g_ready = 0;
     g_gain_q12 = 4096;
 }
@@ -297,6 +300,66 @@ static void two_prompts_check(void)
     snprintf(what, sizeof(what), "Siri over an open navigation stream: added, not in turns (%u of %u frames wrong)", bad,
              out - 256);
     check(!bad, what);
+}
+
+static int g_talk_queue, g_talk_from, g_talk_to;   /* the stream, and when it has sound (ms from its start) */
+
+static void stream_at_half_second(unsigned k)   /* 2 s of a prompt or voice stream at 0.5 s, silent but for g_talk_* */
+{
+    int i;
+    if (k != 22016)
+        return;
+    for (i = 0; i < 2 * (int)N; ++i) {
+        const int ms = (int)(i * 1000LL / N), on = ms >= g_talk_from && ms < g_talk_to;
+        const int v = on ? (int)lrint(8000.0 * sin(2.0 * M_PI * 1000.0 * i / 44100.0)) : i & 1 ? 3 : -3;
+        q_push(&g_q[g_talk_queue], v, v);
+    }
+}
+
+/* the music (a constant 10000) at `ms` after the stream began, where the stream itself is silent: its share of 1 */
+static double music_at(int ms)
+{
+    return g_big[MULTI_CHANNELS * (22016u + (unsigned)(ms * (long long)N / 1000))] / 10000.0;
+}
+
+static void silent_prompt_check(void)
+{
+    const unsigned out = N3 - 512;
+    unsigned i;
+    int ms;
+    double low = 1.0, high = 0.0;
+    char what[160];
+    for (i = 0; i < 2 * N3; ++i)
+        g_in3[i] = 10000;
+    g_talk_queue = Q_PROMPT;
+    g_talk_from = g_talk_to = 0;
+    fresh(MULTI_RATE);
+    run_media(g_in3, N3, 44100, stream_at_half_second, out);
+    for (ms = 0; ms < 2300; ++ms)
+        low = music_at(ms) < low ? music_at(ms) : low;
+    snprintf(what, sizeof(what), "a silent prompt stream (the Phone app): the music stays up (lowest x%.3f)", low);
+    check(low > 0.999, what);
+
+    g_talk_from = 200;   /* one word, then silence to the end of the stream */
+    g_talk_to = 300;
+    fresh(MULTI_RATE);
+    run_media(g_in3, N3, 44100, stream_at_half_second, out);
+    snprintf(what, sizeof(what), "a prompt: the music up before the first word (x%.3f), down after it (x%.3f)",
+             music_at(150), music_at(400));
+    check(music_at(150) > 0.999 && music_at(400) < 0.26, what);
+    for (ms = 400; ms < 1250; ++ms)
+        high = music_at(ms) > high ? music_at(ms) : high;
+    snprintf(what, sizeof(what), "a pause of up to 0.95 s in a prompt: the music stays down (highest x%.3f)", high);
+    check(high < 0.26, what);
+    snprintf(what, sizeof(what), "1 s after the last word the music is back, the stream still open (x%.3f)", music_at(1900));
+    check(music_at(1900) > 0.999, what);
+
+    g_talk_queue = Q_VOICE;   /* Siri listens: nothing to hear, the music stays down */
+    g_talk_from = g_talk_to = 0;
+    fresh(MULTI_RATE);
+    run_media(g_in3, N3, 44100, stream_at_half_second, out);
+    snprintf(what, sizeof(what), "Siri's stream, silent: the music goes down as before (x%.3f)", music_at(1500));
+    check(music_at(1500) < 0.26, what);
 }
 
 static void no_click_check(void)
@@ -677,6 +740,7 @@ int main(void)
 
     exact_checks();
     two_prompts_check();
+    silent_prompt_check();
     no_click_check();
     crossover_checks();
     converted_checks();
