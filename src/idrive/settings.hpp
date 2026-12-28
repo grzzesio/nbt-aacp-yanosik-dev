@@ -73,7 +73,7 @@ enum Flag { kFlagSplit, kFlagBackOff, kFlagPanelAuto, kFlagLarge, kFlagSw, kFlag
             kFlagNavPhone, kFlagResumeOff, kFlagVoiceOff, kFlagMediaPhone, kFlagSessionLogs,
             kFlagResumeBack, kFlagPromptsMute, kFlagNavOff, kFlagSpeed, kFlagYanosik, kFlagYanosikBeep,
             kFlag500mA, kFlagMini, kFlagCarGps,
-            kFlagWebServer, kFlagPushHome, kFlagPanelPage2, kFlagTouchpad, kFlagSshServer, kFlags };
+            kFlagWebServer, kFlagPushHome, kFlagPanelPage2, kFlagTouchpad, kFlagSshServer, kFlagStockMode, kFlags };
 const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start","decoder.panelsize","decoder.sw",
                                      "decoder.30fps","decoder.showfps","decoder.novolume","decoder.debuginteraction",
                                      "restore-source-off","decoder.altoverlay","carplay.rounded","maintain-bt-on",
@@ -82,7 +82,7 @@ const char* const kFlagFile[kFlags]={"split800","hold-back-off","panel-at-start"
                                      "prompts-mute","cluster-nav-off","decoder.speedlimit","decoder.yanosik",
                                      "yanosik-beep","carplay.500ma",
                                      "mini-screen","car-gps-on","web-server","push-long-home",
-                                     "decoder.panelpage2","touchpad","ssh-server"};
+                                     "decoder.panelpage2","touchpad","ssh-server","stock-mode"};
 // the files "Reset values" removes besides kFlagFile: settings of older versions that nothing reads any more. Since
 // 2026-12-21 (owner: devices are chosen one by one, the cluster's options are automatic) also gate-on ("Connect
 // automatically"), wifi.off, wifi-onboard.on, bmw-to-fav8 (now bmw-app), hud-lanes, hud.on, hud-modern-3d,
@@ -127,7 +127,7 @@ const Box kBoxes[]={{712,793,kFlagBackOff,false},{721,796,kFlagSw,true},{722,797
                     {2601,2602,kFlag500mA,true},{3001,3002,kFlagCarGps,true},
                     {3301,3302,kFlagWebServer,true},{3304,3305,kFlagSshServer,true},{4404,4405,kFlagSpeed,true},
                     {4411,4412,kFlagYanosik,true},{4417,4418,kFlagYanosikBeep,true},
-                    {4407,4408,kFlagAltOverlay,true}};
+                    {4407,4408,kFlagAltOverlay,true},{4481,4482,kFlagStockMode,true}};
 const int kBoxCount=sizeof(kBoxes)/sizeof(kBoxes[0]);
 // "Forward buttons" (page 50): a list, each row a tick of its own (its flag there: ticked), its name and what it does
 struct Forward { Flag flag; const char* title; const char* about; };
@@ -142,7 +142,9 @@ const unsigned kForwardList=4170, kForwardListModel=4171, kForwardListAction=417
 // reckoning without the car's GPS
 struct Greyed { unsigned checkbox; Flag flag; bool set; };
 const Greyed kGreyed[]={{845,kFlagBtOn,true},{4403,kFlagNavOff,true},{4410,kFlagNavOff,true},
-                        {4180,kFlagNavOff,true},{4200,kFlagNavOff,true},{4416,kFlagNavOff,true},{3100,kFlagCarGps,false}};
+                        {4180,kFlagNavOff,true},{4200,kFlagNavOff,true},{4416,kFlagNavOff,true},
+                        {4410,kFlagStockMode,true},{4180,kFlagStockMode,true},{4200,kFlagStockMode,true},{4416,kFlagStockMode,true},
+                        {3100,kFlagCarGps,false}};
 const int kGreyedCount=sizeof(kGreyed)/sizeof(kGreyed[0]);
 // The rows with a value (owner 2026-12-21): a row shows its name and, in a box at the right, what is chosen ("Layout
 // [Full screen]"); its push opens a page with a list of the options, each a row of two lines (its name, and under it

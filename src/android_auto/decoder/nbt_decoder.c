@@ -3428,8 +3428,9 @@ static void settings_poll(long long now)
     }
     if (sign != g_sn.sign)
         say("speed limit sign %s", sign ? "on" : "off");
-    const int yanosik = sn_on && access(YAN_FLAG_FILE, F_OK) == 0;
-    const int grab_req = g_carplay && access(YAN_GRAB_REQ_FILE, F_OK) == 0;
+    const int stock_mode = access(RT_DIR "/stock-mode", F_OK) == 0;
+    const int yanosik = !stock_mode && sn_on && access(YAN_FLAG_FILE, F_OK) == 0;
+    const int grab_req = !stock_mode && g_carplay && access(YAN_GRAB_REQ_FILE, F_OK) == 0;
     const int yan_changed = (yanosik != g_sn.yanosik);
     if (yan_changed)
         say("yanosik alerts %s", yanosik ? "on" : "off");

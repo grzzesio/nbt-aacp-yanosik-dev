@@ -123,6 +123,7 @@
       <raAction id="4209"/>
       <combinedAction id="4204"><actions><raAction id="4205"/><hmiAction id="4206" target="90"/></actions></combinedAction>
       <raAction id="4417"/>
+      <raAction id="4481"/>
       <raAction id="3001"/>
       <hmiAction id="3101" target="61"/>
       <hmiAction id="4461" target="77"/>
@@ -259,6 +260,7 @@
       <textIdModel id="6038" textId="268" preinst="false"/>
       <textIdModel id="6039" textId="269" preinst="false"/>
       <raBoolModel id="4408"/>
+      <raBoolModel id="4482"/>
       <raBoolModel id="798"/>
       <textIdModel id="6047" textId="277" preinst="false"/>
       <raBoolModel id="791"/>
@@ -556,6 +558,8 @@
       <!-- System -->
       <hmiState id="42" parentId="40" textModel="6005" text="System">
         <components>
+          <!-- stock-mode: disables all fork modifications (Yanosik, chimes, custom replay) so behavior matches stock valinet/nbt-aacp -->
+          <checkbox id="4480" action="4481" model="4482" text="Stock mode (disable custom mods)"/>
           <button id="4460" action="4461" model="6069" text="Developer Options"/>
           <button id="826" action="716" model="753" text="Reset"/>
           <button id="86" action="80" model="82" text="Reboot"/>

@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 #include "cp_location.h"
 #include "../android_auto/aa_heading.h"
 
@@ -438,16 +439,18 @@ unsigned loc_due(struct loc* l, struct loc_link* k, long long now, long long utc
         utc_ms -= utc_ms % 1000;
         n = add(l, k, n, kind, loc_gga(out[n], LOC_SENTENCE, &f, 1, utc_ms), LOC_GGA);
         n = add(l, k, n, kind, loc_rmc(out[n], LOC_SENTENCE, &f, LOC_VALID, utc_ms), LOC_RMC);
-        if (k->kinds & LOC_PASCD) {
-            s[0].at = now;
-            s[0].v = f.speed > 0 ? f.speed : 0.0;
-            k->speed_at = now;
-            n = add(l, k, n, kind, loc_pascd(out[n], LOC_SENTENCE, f.speed > 0.1 ? 'D' : 'P', s, 1), LOC_PASCD);
-        }
-        if ((k->kinds & LOC_PAGCD) && l->gyro_sign) {
-            s[0].at = now;
-            s[0].v = l->replay_yaw;
-            n = add(l, k, n, kind, loc_pagcd(out[n], LOC_SENTENCE, s, 1, l->gyro_unit, l->gyro_sign), LOC_PAGCD);
+        if (access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/stock-mode", F_OK) != 0) {
+            if (k->kinds & LOC_PASCD) {
+                s[0].at = now;
+                s[0].v = f.speed > 0 ? f.speed : 0.0;
+                k->speed_at = now;
+                n = add(l, k, n, kind, loc_pascd(out[n], LOC_SENTENCE, f.speed > 0.1 ? 'D' : 'P', s, 1), LOC_PASCD);
+            }
+            if ((k->kinds & LOC_PAGCD) && l->gyro_sign) {
+                s[0].at = now;
+                s[0].v = l->replay_yaw;
+                n = add(l, k, n, kind, loc_pagcd(out[n], LOC_SENTENCE, s, 1, l->gyro_unit, l->gyro_sign), LOC_PAGCD);
+            }
         }
         k->speed_n = l->speed.n;
         k->yaw_n = l->yaw.n;

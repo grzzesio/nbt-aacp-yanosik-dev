@@ -756,6 +756,10 @@ static void testMenu() {
                               menu::act(4209, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/overspeed-alert") &&
                               menu::act(4411, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/decoder.yanosik") &&
                               menu::act(4417, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/yanosik-beep"));
+    check("Stock mode disables custom mods",
+          menu::act(4481, 1, false, 'a') == menu::kDone && Has::f(pkg + "/stock-mode") &&
+          menu::json('a').find("4410") != string::npos &&
+          menu::act(4481, 0, false, 'a') == menu::kDone && !Has::f(pkg + "/stock-mode"));
     // "Forward buttons": a list, a row's push switches its tick
     check("forward buttons", j.find("\"4170\":{\"action\":4172,\"rows\":[[0,\"MEDIA button\",\"Opens current music app\"],") != string::npos &&
                              menu::act(4172, 3, false, 'a') == menu::kDone && Has::f(pkg + "/push-long-home") && menu::act(4172, 0, false, 'a') == menu::kDone && Has::f(pkg + "/media-to-phone") &&

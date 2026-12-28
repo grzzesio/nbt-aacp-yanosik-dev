@@ -1608,6 +1608,8 @@ static void yanosik_chime_poll(long long now)
     if (now < next_poll)
         return;
     next_poll = now + 50;
+    if (access("/var/opt/hmi/data/rw/NbtAndroidAutoRT/stock-mode", F_OK) == 0)
+        return;
     n = file_read(YANOSIK_BEEP_REQ, b, sizeof(b) - 1);
     if (n < 0)
         return;

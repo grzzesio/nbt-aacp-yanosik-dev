@@ -257,6 +257,7 @@ void readDemo() {
 const char* const kSpeedFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.speedlimit";
 const char* const kSpeedFile = "/fs/ram3/nbt-aa-speedlimit";
 const char* const kYanosikFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/decoder.yanosik";
+const char* const kStockModeFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/stock-mode";
 const char* const kYanosikModeFile = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/yanosik-mode";
 const char* const kOverspeedFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/overspeed-alert";
 const char* const kYanosikBeepFlag = "/var/opt/hmi/data/rw/NbtAndroidAutoRT/yanosik-beep";
@@ -1187,6 +1188,7 @@ int yanosikMode() {
     return mode;
 }
 int overspeedMargin() {
+    if (access(kStockModeFlag, F_OK) == 0) return 0;
     static long long seen = -2; static int margin = 0;
     struct stat st;
     const long long key = stat(kOverspeedFlag, &st) == 0 ? (long long)st.st_mtime * 4096 + (st.st_size & 4095) : -1;
@@ -1248,6 +1250,7 @@ struct YanosikAlert { int active, color, limit, in_zone, avg_kmh; long long dist
 bool readYanosik(YanosikAlert& y, bool& fromSim) {
     fromSim = false;
     struct stat st;
+    if (access(kStockModeFlag, F_OK) == 0) return false;
     const char* path = 0;
     if (stat(kYanosikSimFile, &st) == 0) {
         path = kYanosikSimFile;
@@ -2466,7 +2469,8 @@ int main(int argc, char** argv) {
             stoppedSinceMs = 0;
         }
         const bool stationaryPause = hasTripSpeed && stoppedSinceMs && (t - stoppedSinceMs >= 10000);
-        const bool yanosikEnabled = !demo && !liveDemo && access(kYanosikFlag, F_OK) == 0;
+        const bool yanosikEnabled = !demo && !liveDemo &&
+            access(kStockModeFlag, F_OK) != 0 && access(kYanosikFlag, F_OK) == 0;
         if (!demo && !liveDemo) {
             const bool navActive = haveNav && time(0) - n.mtime < 15 && (n.status == 1 || n.status == 3);
             YanosikAlert y;
