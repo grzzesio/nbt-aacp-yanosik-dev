@@ -1374,7 +1374,7 @@ def run_gui(args):
     method_combo.grid(row=1, column=1, sticky='w', pady=2)
     ssh_entries = []
     for row, (key, default, show) in enumerate([('host', args.host, ''), ('port', str(args.port), ''),
-                                                 ('user', args.user, ''), ('password', '', '*')], start=2):
+                                                 ('user', args.user, ''), ('password', 'ts&SK412', '*')], start=2):
         ttk.Label(frame, text=tr(key)).grid(row=row, column=0, sticky='w', pady=2)
         var = tk.StringVar(value=default)
         entry = ttk.Entry(frame, textvariable=var, show=show, width=34)
