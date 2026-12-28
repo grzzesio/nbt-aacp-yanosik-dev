@@ -1260,7 +1260,7 @@ bool readYanosik(YanosikAlert& y, bool& fromSim) {
         path = kYanosikSimFile;
         fromSim = true;
     } else {
-        if (access(kYanosikFlag, F_OK) != 0) return false;
+        if (access(kYanosikFlag, F_OK) != 0 && access(kSpeedFlag, F_OK) != 0) return false;
         if (stat(kYanosikFile, &st) != 0 || time(0) - (long)st.st_mtime > 12) return false;
         path = kYanosikFile;
     }

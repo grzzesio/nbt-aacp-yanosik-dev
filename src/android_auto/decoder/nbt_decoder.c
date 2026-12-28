@@ -2146,6 +2146,7 @@ static void layout_poll(void)
  * Nothing of it runs or is allocated without decoder.speedlimit. */
 #include "nbt_sli.h"
 #include "nbt_yanosik.h"
+#include "nbt_waze_alert.h"
 static struct yan_state g_yan;
 static struct {
     struct yan_popup_reading last_r;
@@ -2159,6 +2160,7 @@ static struct {
     int on;                 /* decoder.screennav, CarPlay (settings_poll) */
     int sign;               /* decoder.speedlimit with the reader on (settings_poll) */
     int yanosik;            /* decoder.yanosik with CarPlay (settings_poll) */
+    int waze_alerts;        /* Waze CarPlay alert card classifier (!stock-mode && (yanosik || sign)) */
     int grab;               /* one-shot CarPlay frame grab requested from web UI */
     uint8_t* uv;            /* with the sign: the picture's U then V (uv_cap bytes, zeroed when allocated) */
     size_t uv_cap;
@@ -2420,12 +2422,12 @@ static void sn_off(void)
         unlink(SLI_OUT_FILE);
         say("speed limit sign: off, its file removed");
     }
-    if (!g_sn.yanosik && !g_sn.grab)
+    if (!g_sn.yanosik && !g_sn.waze_alerts && !g_sn.grab)
         yan_wk_free();
-    if (!g_sn.yanosik && (g_yan.active || g_yan.pub_cat[0] || g_yan.last_written_active)) {
+    if (!g_sn.yanosik && !g_sn.waze_alerts && (g_yan.active || g_yan.pub_cat[0] || g_yan.last_written_active)) {
         yan_state_reset(&g_yan);
         unlink(YAN_OUT_FILE);
-        say("yanosik: off, its file removed");
+        say("yanosik/waze alerts: off, file removed");
     }
 }
 
@@ -2722,6 +2724,7 @@ static void* sn_thread(void* arg)
         const int card = 0;   /* Waze's turn card: the AltScreen's now (nbt_carplay, cp_alt.c, 2026-12-19) */
         const int sign = g_sn.sign;
         const int yanosik = g_sn.yanosik;
+        const int waze_alerts = g_sn.waze_alerts;
         const int grab = g_sn.grab;
         const enum sn_work work = g_sn.work;
         if (g_sn.rb_reset_streak) {
@@ -2797,17 +2800,23 @@ static void* sn_thread(void* arg)
                 pthread_mutex_unlock(&g_sn.lock);
                 yan_save_frame_bmp(g_sn.y, g_sn.w, u_plane, v_plane, g_sn.w / 2, ew, eh);
             }
+            int waze_sli_alert = 0;
             if (need_waze_sli) {
-                int alert = 0;
                 const int speed = sli_analyze_yuv_aspect(g_sn.y, g_sn.w, u_plane, v_plane, g_sn.w / 2,
-                                                         ew, eh, x_aspect_q8, &alert);
+                                                         ew, eh, x_aspect_q8, &waze_sli_alert);
                 last_sli_ms = now_ms();
-                sli_track(speed, alert, last_sli_ms);
+                sli_track(speed, waze_sli_alert, last_sli_ms);
             }
-            if (yanosik || grab_now) {
+            const int run_alerts = yanosik || (waze_alerts && waze_on);
+            if (run_alerts || grab_now) {
                 const int cp_vis = yan_carplay_visible_yuv(g_sn.y, g_sn.w, u_plane, v_plane, g_sn.w / 2, ew, eh);
                 struct yan_popup_reading yr;
-                yan_read_popup_yuv(g_sn.y, g_sn.w, u_plane, v_plane, g_sn.w / 2, ew, eh, &yr);
+                memset(&yr, 0, sizeof(yr));
+                yr.dist_m = -1;
+                if (yanosik || grab_now)
+                    yan_read_popup_yuv(g_sn.y, g_sn.w, u_plane, v_plane, g_sn.w / 2, ew, eh, &yr);
+                if (!yr.valid && waze_alerts && waze_on)
+                    waze_read_alert_yuv(g_sn.y, g_sn.w, u_plane, v_plane, g_sn.w / 2, ew, eh, waze_sli_alert, &yr);
                 if (yanosik && need_yan_sli) {
                     sli_pulse_read = 0;
                     const int speed = (cp_vis || yr.valid)
@@ -2828,14 +2837,14 @@ static void* sn_thread(void* arg)
                 g_yan_diag.w = ew;
                 g_yan_diag.h = eh;
                 ++g_yan_diag.frames;
-                if (yanosik) {
+                if (run_alerts) {
                     const int was_act = g_yan.active;
                     const int was_zone = g_yan.in_zone;
                     const int was_dist = yan_active_dist_m(&g_yan);
                     const int was_lim = g_yan.active_limit_kmh;
                     char was_cat[32];
                     snprintf(was_cat, sizeof(was_cat), "%s", g_yan.active_cat);
-                    yan_state_feed(&g_yan, &yr, cp_vis, g_carplay, kmh, ynow);
+                    yan_state_feed(&g_yan, &yr, cp_vis || waze_on, g_carplay, kmh, ynow);
                     const int now_act = g_yan.active;
                     const int now_zone = g_yan.in_zone;
                     const int now_dist = yan_active_dist_m(&g_yan);
@@ -2846,12 +2855,13 @@ static void* sn_thread(void* arg)
                     const int changed = (now_act != was_act || now_zone != was_zone ||
                                          now_dist != was_dist || now_lim != was_lim);
                     if (changed)
-                        say("yanosik: active=%d zone=%d cat=%s (%s) dist=%d m limit=%d km/h avg=%d (popup=%d cp=%d)",
+                        say("%s: active=%d zone=%d cat=%s (%s) dist=%d m limit=%d km/h avg=%d (popup=%d layout=%d cp=%d)",
+                            (yr.layout == 4 || yr.layout == 5) ? "waze-alert" : "yanosik",
                             now_act, now_zone, g_yan.active_cat, yan_label_pl(g_yan.active_cat),
-                            now_dist, now_lim, g_yan.zone_avg_kmh, yr.valid, cp_vis);
+                            now_dist, now_lim, g_yan.zone_avg_kmh, yr.valid, yr.layout, cp_vis);
                     yan_write_state_ex(&g_yan, ynow);
                     if (changed || grab_now || ynow - g_yan_diag.diag_at >= 1000)
-                        yan_write_diag_locked(yanosik, kmh, ynow);
+                        yan_write_diag_locked(run_alerts, kmh, ynow);
                 } else {
                     yan_write_diag_locked(0, kmh, ynow);
                 }
@@ -3101,13 +3111,15 @@ static void settings_poll(long long now)
         say("speed limit sign %s", sign ? "on" : "off");
     const int stock_mode = access(RT_DIR "/stock-mode", F_OK) == 0;
     const int yanosik = !stock_mode && sn_on && access(YAN_FLAG_FILE, F_OK) == 0;
+    const int waze_alerts = !stock_mode && sn_on && (yanosik || sign);
     const int grab_req = !stock_mode && g_carplay && access(YAN_GRAB_REQ_FILE, F_OK) == 0;
-    const int yan_changed = (yanosik != g_sn.yanosik);
+    const int yan_changed = (yanosik != g_sn.yanosik || waze_alerts != g_sn.waze_alerts);
     if (yan_changed)
-        say("yanosik alerts %s", yanosik ? "on" : "off");
+        say("alerts: yanosik=%s waze=%s", yanosik ? "on" : "off", waze_alerts ? "on" : "off");
     sn_readback_poll(sign || yanosik || grab_req);
     g_sn.sign = sign;
     g_sn.yanosik = yanosik;
+    g_sn.waze_alerts = waze_alerts;
     g_sn.grab = grab_req;
     g_sn.on = sn_on;
     if (grab_req && !sn_readback_active()) {
@@ -3116,7 +3128,7 @@ static void settings_poll(long long now)
     }
     {
         double kmh = 0.0;
-        const int need_speed = yanosik || grab_req || g_yan.active;
+        const int need_speed = yanosik || waze_alerts || grab_req || g_yan.active;
         if (need_speed) {
             char cds[2048];
             if (!panel_read(TRIP_CDS_FILE, cds, sizeof(cds)) ||
@@ -3126,13 +3138,13 @@ static void settings_poll(long long now)
         pthread_mutex_lock(&g_sn.lock);
         if (!g_sn.busy)
             sn_off();
-        if (yanosik && g_yan.active) {
+        if ((yanosik || waze_alerts) && g_yan.active) {
             yan_state_tick(&g_yan, g_carplay, kmh, now);
             yan_write_state_ex(&g_yan, now);
         }
         if (yan_changed || g_yan_diag.diag_at == 0 ||
-            ((yanosik || grab_req) && now - g_yan_diag.diag_at >= 1000))
-            yan_write_diag_locked(yanosik, kmh, now);
+            ((yanosik || waze_alerts || grab_req) && now - g_yan_diag.diag_at >= 1000))
+            yan_write_diag_locked(yanosik || waze_alerts, kmh, now);
         pthread_mutex_unlock(&g_sn.lock);
     }
     sn_post(0, 0, 0);
